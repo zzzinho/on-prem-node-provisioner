@@ -294,12 +294,12 @@
 
 **왜**: 꺼진 노드가 `NotReady,SchedulingDisabled` 로, 그 DaemonSet 파드가 `Running` 으로 굳어 `kubectl` 에 남는다. EKS 노드 그룹처럼 꺼지면 사라지고 깨우면 다시 나타나기를 원했다. 사전 실험(2026-12-05, 0.7.2 에서 Node 를 손으로 삭제): PodGC 가 약 40초 뒤 파드 정리, calico 가 약 4분 뒤 IP 블록 회수, 부팅 때 kubelet 이 새 UID 로 재등록, Node 없이도 hostname·capacity 로 fit 통과. 수동 라벨 `nvidia.com/gpu.deploy.driver=pre-installed` 는 gpu-operator 가 `true` 로 덮어써 손으로 복원.
 
-- [x] **API (additive)** — NodePool `spec.nodeRetention: Retain | Delete`(기본 Retain), Machine `status.lastNode`(라벨, 수명주기 taint 를 뺀 taint, allocatable, DaemonSet 요청량).
-- [x] **삭제** — `deletableNode`(판정)·`releaseNode`(동작). ONP 가 끈 Off(reason `PoweredOff`)에서만, `reconcileOff` 첫 단계·전원 켜기보다 먼저. 스냅샷 저장 뒤에만, UID·resourceVersion precondition. NodeLost·Failed·Retain·풀 미특정·Ready Node 는 지우지 않음. 운영자 신호(마커 없는 cordon, do-not-disrupt, always-on)면 `NodeRetained`, 삭제 실패면 `NodeDeleteFailed` 후 Node 유지(wake 는 진행), 삭제하면 `NodeDeleted`.
+- [x] **API (additive)** — NodePool `spec.nodeRetention: Retain | Delete`(기본 Retain), Machine `status.lastNode`(라벨, 수명주기 taint 를 뺀 taint, allocatable, DaemonSet 요청량), `status.powerOffTime`(ONP 의 Off 확정 시각, 다음 Ready 에 지움).
+- [x] **삭제** — `deletableNode`(판정)·`releaseNode`(동작). ONP 가 끈 Off(reason `PoweredOff` + `status.powerOffTime`)에서만, `reconcileOff` 첫 단계·전원 켜기보다 먼저. `powerOffTime` 뒤에 생성됐거나 kubelet heartbeat 가 있는 Node(사람이 다시 켠 호스트)는 지우지 않고 adopt 를 기다린다(`kubeletSeenSince`). 스냅샷 저장 뒤에만, UID·resourceVersion precondition. NodeLost·Failed·Retain·풀 미특정·Ready Node 는 지우지 않음. 운영자 신호(마커 없는 cordon, do-not-disrupt, always-on)면 `NodeRetained`, 삭제 실패면 `NodeDeleteFailed` 후 Node 유지(wake 는 진행), 삭제하면 `NodeDeleted`.
 - [x] **fit** — Node 가 없으면 스냅샷이 Node 자리에 들어가 기존 `nodeForMachine`·`syntheticAllocatable` 규칙을 그대로 탄다. PodGC 전 DS 파드는 요청량을 두 번 세지 않음(자원별 큰 값).
 - [x] **RBAC** — 컨트롤러 `nodes` delete.
 - **한계**: 새 메트릭 없음(Event 로만). Node Lease 로 꺼짐을 한 번 더 확인하지 않음(ShuttingDown 의 NotReady 전이만 믿음). 지연 삭제 같은 enum 값 없음. 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않음. 운영자 소유 라벨은 Node 와 함께 사라지므로 `Machine.spec.labels`·template 에 선언해야 함(ONP 는 Ready 때 다른 값도 덮어쓴다).
-- **업그레이드**: Machine·NodePool CRD 가 바뀌었다. `kubectl apply -f charts/onp/crds/` 후 `helm upgrade`. 기존 풀은 `Retain` 기본이라 동작이 바뀌지 않는다. 켜려면 해당 NodePool 에 `nodeRetention: Delete`.
+- **업그레이드**: Machine·NodePool CRD 가 바뀌었다. `kubectl apply -f charts/onp/crds/` 후 `helm upgrade`. 기존 풀은 `Retain` 기본이라 동작이 바뀌지 않는다. 켜려면 해당 NodePool 에 `nodeRetention: Delete`. 업그레이드 전에 이미 Off 였던 Machine 은 `powerOffTime` 이 없어 그 Node 를 지우지 않는다 — 다음 ONP power-off 부터 적용.
 - [ ] **검증** — 실클러스터: Delete 풀에서 scale-up→scale-down 한 사이클(Off 뒤 `NodeDeleted`, 약 1분 안에 DS 파드 소멸, 다음 wake 에서 재등록→Ready, 스냅샷 라벨로 깨우기), NodeLost 에서 Node 보존, 운영자 cordon Node 보존 + `NodeRetained`, Retain 풀 동작 불변.
 
 ---
