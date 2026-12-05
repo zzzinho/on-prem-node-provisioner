@@ -799,7 +799,8 @@ func TestReconcileDrainingEvictsAndMovesToShuttingDown(t *testing.T) {
 		t.Error("node not cordoned, want unschedulable=true")
 	}
 
-	// Second pass: the pod is evicted and the Machine stays Draining.
+	// Second pass, a poll later: the pod is evicted and the Machine stays Draining.
+	f.clock.Step(drainPollInterval)
 	res = f.reconcile(t)
 	if res.RequeueAfter != drainPollInterval {
 		t.Errorf("RequeueAfter = %v, want %v (eviction in flight)", res.RequeueAfter, drainPollInterval)
@@ -828,6 +829,70 @@ func TestReconcileDrainingEvictsAndMovesToShuttingDown(t *testing.T) {
 	}
 }
 
+// TestReconcileDrainingWaitsOutCordonSettle: the cordon patch is a Node event, so
+// the Machine is reconciled again at once rather than a poll later. Until one
+// drainPollInterval has passed since the drain began, that pass must neither
+// evict nor judge the node empty — the scheduler may not have seen the cordon
+// yet. The wait holds for a node the operator cordoned in advance too.
+func TestReconcileDrainingWaitsOutCordonSettle(t *testing.T) {
+	t.Parallel()
+
+	operatorCordoned := readyNode("node-a")
+	operatorCordoned.Spec.Unschedulable = true
+
+	tests := []struct {
+		name string
+		node *corev1.Node
+		pods []client.Object
+	}{
+		{name: "empty node", node: readyNode("node-a")},
+		{name: "workload pod", node: readyNode("node-a"), pods: []client.Object{normalPod("app-1", "node-a")}},
+		{name: "operator cordoned in advance", node: operatorCordoned, pods: []client.Object{normalPod("app-1", "node-a")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := machine(v1alpha1.MachineStateDraining, nil)
+			start := metav1.NewTime(time.Now())
+			m.Status.DrainStartTime = &start
+			f := newFixture(t, append([]client.Object{m, tt.node}, tt.pods...)...)
+
+			// The cordon pass, then the pass its own Node event triggers. A node
+			// already cordoned has no cordon pass: both are settle passes.
+			f.reconcile(t)
+			res := f.reconcile(t)
+			if !f.getNode(t, "node-a").Spec.Unschedulable {
+				t.Fatal("node not cordoned, want unschedulable=true")
+			}
+			if len(f.evicted) != 0 {
+				t.Errorf("evicted = %v, want none until the cordon has settled", f.evicted)
+			}
+			if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateDraining {
+				t.Fatalf("state = %q, want %q until the cordon has settled", got, v1alpha1.MachineStateDraining)
+			}
+			if res.RequeueAfter <= 0 || res.RequeueAfter > drainPollInterval {
+				t.Errorf("RequeueAfter = %v, want the rest of the settle (0 < d <= %v)", res.RequeueAfter, drainPollInterval)
+			}
+
+			// Settled: the drain acts — evicts the workload, or hands an empty node
+			// to the power-off leg.
+			f.clock.Step(drainPollInterval)
+			f.reconcile(t)
+			want := v1alpha1.MachineStateShuttingDown
+			if len(tt.pods) > 0 {
+				want = v1alpha1.MachineStateDraining
+				if len(f.evicted) != 1 || f.evicted[0] != "app-1" {
+					t.Errorf("evicted = %v, want [app-1] once the cordon has settled", f.evicted)
+				}
+			}
+			if got := f.getMachine(t).Status.State; got != want {
+				t.Errorf("state = %q, want %q once the cordon has settled", got, want)
+			}
+		})
+	}
+}
+
 func TestReconcileDrainingExcludesUnevictablePods(t *testing.T) {
 	t.Parallel()
 
@@ -852,6 +917,7 @@ func TestReconcileDrainingExcludesUnevictablePods(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	f := newFixture(t, m, onpCordonedReadyNode("node-a"), dsPod, mirrorPod)
+	f.clock.Step(drainPollInterval) // past the cordon settle
 
 	f.reconcile(t)
 
@@ -900,6 +966,7 @@ func TestReconcileDrainingWaitsForTerminatingPod(t *testing.T) {
 	if err := f.cl.Update(context.Background(), &pod); err != nil {
 		t.Fatalf("release pod: %v", err)
 	}
+	f.clock.Step(drainPollInterval) // past the cordon settle
 	f.reconcile(t)
 
 	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateShuttingDown {
@@ -957,6 +1024,7 @@ func TestReconcileDrainingConfirmsEmptyWithAPI(t *testing.T) {
 		}).
 		WithObjects(normalPod("just-bound", "node-a")).
 		Build()
+	f.clock.Step(drainPollInterval) // past the cordon settle, so the API check is what holds
 
 	res := f.reconcile(t)
 
@@ -1021,6 +1089,7 @@ func TestReconcileDrainingBlockedEvictionStaysDraining(t *testing.T) {
 	// A PDB-blocked eviction comes back as TooManyRequests; the drain must treat
 	// it as expected, not as a failure.
 	f.evictErr = apierrors.NewTooManyRequests("disruption budget", 0)
+	f.clock.Step(drainPollInterval) // past the cordon settle
 
 	res := f.reconcile(t)
 
@@ -1053,7 +1122,8 @@ func TestReconcileDrainingSkipsDoNotDisruptPod(t *testing.T) {
 	start := metav1.NewTime(time.Now())
 	m.Status.DrainStartTime = &start
 
-	f := newFixture(t, m, readyNode("node-a"), doNotDisruptPod("protected-1", "node-a"))
+	f := newFixture(t, m, onpCordonedReadyNode("node-a"), doNotDisruptPod("protected-1", "node-a"))
+	f.clock.Step(drainPollInterval) // past the cordon settle, so the eviction loop runs
 
 	res := f.reconcile(t)
 
@@ -1082,6 +1152,7 @@ func TestReconcileDrainingForceEvictsDoNotDisruptPod(t *testing.T) {
 	pool.Spec.Drain.Force = true
 
 	f := newFixture(t, m, onpCordonedReadyNode("node-a"), pool, doNotDisruptPod("protected-1", "node-a"))
+	f.clock.Step(drainPollInterval) // past the cordon settle
 
 	f.reconcile(t)
 
@@ -1179,6 +1250,7 @@ func TestReconcileDrainingDoesNotClaimOperatorCordon(t *testing.T) {
 	node.Spec.Unschedulable = true // operator-cordoned: no onp marker
 
 	f := newFixture(t, m, node, normalPod("app-1", "node-a"))
+	f.clock.Step(drainPollInterval) // past the cordon settle
 
 	f.reconcile(t)
 

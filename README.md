@@ -101,7 +101,7 @@ ONP 의 기본값은 **"조용히 데이터를 잃지 않는다"** 입니다 —
 | `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 중인 노드 수 상한 (기본 1 = 직렬). |
 | `disruption.consolidateAfter` | NodePool | 빈 채로 이만큼 유지돼야 끔. **미설정 시 자동 scale-down off.** |
 | `cooldown.scaleUp` / `scaleDown` | NodePool | wake / power-off 결정 사이 최소 간격. |
-| `drain.timeoutSeconds` | NodePool | drain 이 못 끝내면 멈춤 + uncordon + `Failed` (force 아님). |
+| `drain.timeoutSeconds` | NodePool | drain 이 못 끝내면 멈춤 + uncordon + `Failed` (force 아님). **10초 이상 권장** — cordon 뒤 10초 대기 중에 timeout 이 나면 빈 노드도 `Failed`. |
 | `drain.force` | NodePool | `true` 면 do-not-disrupt 파드도 evict (단, PDB 는 여전히 존중). 기본 `false`. |
 | `onp.io/do-not-disrupt` | Node / Pod | Node 에 달면 그 노드는 자동 scale-down 제외. Pod 에 달면 그 노드는 "비지 않음"으로 취급돼 자동 종료 대상이 안 되고, 수동 drain 도 (force 아니면) 그 파드를 안 내린다. |
 
