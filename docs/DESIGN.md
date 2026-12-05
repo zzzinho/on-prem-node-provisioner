@@ -184,6 +184,8 @@ spec:
   drain:
     timeoutSeconds: 300
     force: false                    # 기본 false. 명시적 opt-in.
+
+  nodeRetention: Retain             # Retain(기본) | Delete — ONP 가 끈 뒤 Node 객체를 지울지 (0.8.0)
 ```
 
 #### `Machine` (sketch)
@@ -216,6 +218,7 @@ spec:
 
 status:
   state: Off                        # Off | Booting | Ready | Draining | ShuttingDown | Failed
+  lastNode: { ... }                 # nodeRetention: Delete 로 지운 Node 의 스냅샷 (fit 용, 0.8.0)
   conditions:                       # 표준 컨디션 패턴
     - type: PowerOnSucceeded
       status: "True"
@@ -226,7 +229,9 @@ status:
 
 **`capacity` 를 spec에 두는 것.** 가장 자연스러운 자리는 `status` 다 — 실제 capacity는 노드가 켜진 뒤 kubelet이 보고하는 값이다. 그러나 ONP의 핵심 결정(fit check)은 **노드가 꺼진 상태에서** 일어난다. 꺼진 노드에서 status는 stale 하거나 비어 있다. 그래서 spec에 두고 **운영자가 정확히 적는 것**을 source of truth로 삼는다. 비용은 명백하다: 사람이 잘못 적으면 컨트롤러가 잘못된 fit 결정을 내린다. 이를 보완하려고 노드가 Ready 된 뒤 `Node.Status.Allocatable` 과 비교해 어긋나면 Event/Condition으로 경고한다 (자동 수정은 하지 않는다 — 운영자의 의도일 수 있으므로).
 
-다만 꺼진 노드도 **Node 객체는 남는다**. 그래서 fit 은 spec 만이 아니라 그 객체에서 남는 사실을 함께 쓴다(0.7.0). 라벨(`kubernetes.io/os`·`arch`, GFD/NFD 라벨)과 운영자가 건 cordon·taint 는 부팅 뒤에도 그대로라 가상 노드에 옮긴다(`node.kubernetes.io/*` 수명주기 taint 와 ONP 자신의 cordon 은 뺀다). 용량은 기본 자원(cpu·memory 등)만 spec 과 마지막 보고 allocatable 중 작은 값을 쓴다 — 선언된 확장 자원(`nvidia.com/gpu`)은 device plugin 이 등록 전·종료 직후 0 을 보고할 수 있어 상한을 걸지 않는다. spec 에 없는 자원은 Node 값을 쓰고, 노드에 배정된 채 남은 파드(DaemonSet 등)의 요청량을 뺀다. 파드가 마운트한 PV 의 node affinity 도 판정에 넣는다.
+다만 꺼진 노드도 기본값(`nodeRetention: Retain`)에서는 **Node 객체가 남는다**. 그래서 fit 은 spec 만이 아니라 그 객체에서 남는 사실을 함께 쓴다(0.7.0). 라벨(`kubernetes.io/os`·`arch`, GFD/NFD 라벨)과 운영자가 건 cordon·taint 는 부팅 뒤에도 그대로라 가상 노드에 옮긴다(`node.kubernetes.io/*` 수명주기 taint 와 ONP 자신의 cordon 은 뺀다). 용량은 기본 자원(cpu·memory 등)만 spec 과 마지막 보고 allocatable 중 작은 값을 쓴다 — 선언된 확장 자원(`nvidia.com/gpu`)은 device plugin 이 등록 전·종료 직후 0 을 보고할 수 있어 상한을 걸지 않는다. spec 에 없는 자원은 Node 값을 쓰고, 노드에 배정된 채 남은 파드(DaemonSet 등)의 요청량을 뺀다. 파드가 마운트한 PV 의 node affinity 도 판정에 넣는다.
+
+`nodeRetention: Delete` 인 풀에서는 꺼진 노드의 Node 객체가 없다(0.8.0). 이때는 지우기 직전에 남긴 `Machine.status.lastNode` 스냅샷(라벨, 수명주기 taint 를 뺀 taint, allocatable, DaemonSet 요청량)이 Node 자리에 들어가 위 규칙을 그대로 탄다 — 별도 경로를 두지 않아 template·Machine 라벨이 이기고 확장 자원에 상한이 없는 규칙이 같다. 실제 Node 가 있으면 항상 실제 Node 가 이긴다. 스냅샷은 fit 에만 쓰고 Node 에 되돌려 쓰지 않는다: kubelet·NFD·gpu-operator 가 다시 쓰는 라벨을 ONP 가 쓰면 소유가 꼬이고, 운영자가 손으로 단 라벨은 재등록 뒤 돌아오지 않거나(다른 주체가 다른 값으로 덮어쓰기도 한다) 하므로, 운영자 소유 라벨은 `Machine.spec.labels`·pool template 에 선언해 ONP 가 Ready 때 붙이게 한다.
 
 **`Machine.name = Node.name`.** 두 이름을 분리하면 노드 교체(같은 자리의 다른 하드웨어)를 깔끔하게 표현할 수 있다는 장점이 있다. 하지만 Phase 1에서는 두 이름의 일대일 매핑이 디버깅 단순함을 훨씬 크게 사 준다 — `kubectl get machine node-a01` 과 `kubectl get node node-a01` 이 같은 노드를 가리킨다. 노드 교체는 Machine 객체를 삭제·재생성하는 흐름으로 처리하고, 분리 가능성은 Phase 2 이상에서 다시 본다.
 
@@ -264,7 +269,7 @@ sequenceDiagram
 
 boot timeout (컨트롤러 플래그 `--boot-timeout`, 기본 10분) 내에 Node Ready 가 관찰되지 않으면 컨트롤러는 `Machine.status.state = Failed` 로 옮기고 Event를 발생시킨다. 풀 단위가 아니라 컨트롤러 전역 설정인 이유는, 부트 SLA 가 워크로드 정책(`NodePool`)이 아니라 하드웨어·BIOS·네트워크 특성에 달려 있어 배포 단위로 한 번 정하는 게 자연스럽기 때문이다. Booting 동안에는 폴링 간격(15초)마다 `PowerOn` 을 재전송한다 — `Off` 진입(Node NotReady)은 kubelet 이 멈추는 시점이라 OS 종료 완료보다 앞서고, 그 직후 보낸 첫 매직 패킷은 버려질 수 있기 때문이다(켜진 보드에 power-on 은 no-op 이라 반복해도 안전). `Failed` 이후의 재시도 정책은 Phase 2.
 
-**Cordon 수명주기 (scale-down ↔ scale-up 연결).** scale-down 이 cordon 한 노드는 `Draining → ShuttingDown → Off` 내내 cordon 된 채로 전원이 꺼지고, 이후 scale-up 으로 다시 깨어나 `Ready` 가 될 때 컨트롤러가 자동으로 uncordon 한다. Phase 1 노드는 long-lived 라 같은 Node 객체가 재사용되므로, cordon 을 안 풀면 깨운 노드가 `unschedulable` 로 남아 정작 깨운 원인이 된 pending 파드를 못 받는다. 운영자가 손으로 cordon 한 노드까지 풀어버리지 않도록, ONP 는 자기가 cordon 할 때 Node 에 `onp.io/cordoned-by-onp` 마커를 달고 wake 시 **마커가 있는 노드만** uncordon 한다 (drain timeout 경로의 uncordon 도 같은 마커를 지운다). 클라우드 오토스케일러가 노드를 통째로 버리고 새로 만드는 것과 달리, on-prem 의 "같은 노드를 껐다 켠다" 모델에서 생기는 고유한 수명주기다.
+**Cordon 수명주기 (scale-down ↔ scale-up 연결).** scale-down 이 cordon 한 노드는 `Draining → ShuttingDown → Off` 내내 cordon 된 채로 전원이 꺼지고, 이후 scale-up 으로 다시 깨어나 `Ready` 가 될 때 컨트롤러가 자동으로 uncordon 한다. Phase 1 노드는 long-lived 라 같은 Node 객체가 재사용되므로, cordon 을 안 풀면 깨운 노드가 `unschedulable` 로 남아 정작 깨운 원인이 된 pending 파드를 못 받는다. 운영자가 손으로 cordon 한 노드까지 풀어버리지 않도록, ONP 는 자기가 cordon 할 때 Node 에 `onp.io/cordoned-by-onp` 마커를 달고 wake 시 **마커가 있는 노드만** uncordon 한다 (drain timeout 경로의 uncordon 도 같은 마커를 지운다). 클라우드 오토스케일러가 노드를 통째로 버리고 새로 만드는 것과 달리, on-prem 의 "같은 노드를 껐다 켠다" 모델에서 생기는 고유한 수명주기다. `nodeRetention: Delete` 인 풀은 꺼질 때 Node 객체가 지워지므로 깨어난 노드는 kubelet 이 새로 등록한 Node 이고, 풀어야 할 cordon 도 마커도 없다.
 
 #### Scale-down
 
@@ -292,6 +297,11 @@ sequenceDiagram
         OS-->>API: Node NotReady
         API-->>Ctrl: Node NotReady event
         Ctrl->>API: Machine.status.state = Off (NotReady 전이가 요청 이후일 때만)
+        opt nodeRetention: Delete (운영자 신호 없음)
+            Ctrl->>API: Machine.status.lastNode = Node 스냅샷
+            Ctrl->>API: delete Node (UID·resourceVersion precondition)
+            API-->>API: PodGC 가 남은 DaemonSet 파드 정리
+        end
     else drain timeout (force=false 기본)
         Ctrl->>API: uncordon Node
         Ctrl->>API: Machine.status.state = Failed + Event
@@ -303,6 +313,8 @@ sequenceDiagram
 **CRD를 상태 머신의 source of truth로.** 대안은 컨트롤러 ↔ shutdown-agent 사이의 직접 RPC(예: 컨트롤러가 agent에게 "이제 꺼" 호출)였다. RPC choreography는 한 흐름을 코드 한 곳에서 따라가기 쉽다는 장점이 있지만, 컨트롤러가 재시작되면 in-flight 호출의 상태가 휘발된다. CRD 기반은 컨트롤러가 언제 죽었다 깨어나도 `Machine.status` 만 보고 같은 자리에서 reconcile 을 이어갈 수 있다 (idempotent). shutdown-agent와의 통신을 별도 채널 없이 watch 하나로 끝낼 수 있다는 부수 효과도 크다. **비용**: CRD update 한 번 더 들어가는 latency, 그리고 상태 전이가 코드 한 줄이 아니라 reconcile 두 번에 걸쳐 일어나 인과 추적이 살짝 간접적이라는 점.
 
 **Drain 실패의 기본 동작.** 세 선택지가 있었다: (a) force 로 밀어버린다, (b) 멈춘다, (c) 설정 가능하게 둔다. (c)를 골랐고 기본값은 (b). 디자인 doc의 Non-Goals에 적은 원칙 — "조용히 데이터를 잃는 기본값은 만들지 않는다" — 의 직접 적용이다. force 는 NodePool 단위 `drain.force: true` 로 명시적 opt-in 해야 켜진다. 이 결정의 비용은 운영자가 한 번은 drain 실패 알람을 받고 손으로 풀어야 한다는 점인데, on-prem 환경에서는 그 편이 안전하다.
+
+**꺼진 노드의 Node 객체: 남길까, 지울까 (0.8.0).** Phase 1 은 Node 를 NotReady 로 남겼다 — 같은 객체에 운영자 cordon·라벨·taint 가 붙어 있고, fit 이 그 사실을 읽을 수 있기 때문이다. 대신 꺼진 노드와 그 DaemonSet 파드가 `NotReady`·`Running` 으로 굳어 `kubectl` 에 남는다. EKS 노드 그룹처럼 "꺼지면 사라지는" 모습을 원하는 풀을 위해 NodePool `nodeRetention: Delete` 를 additive enum 으로 두고 기본은 `Retain` 으로 했다: Node 를 지우면 그 위의 운영자 신호가 함께 사라지므로, 조용히 잃는 기본값이 되지 않도록 opt-in 이다. 지우는 것은 **ONP 가 직접 끈 경우**(Ready reason `PoweredOff`)뿐이다. 외부 손실(`NodeLost`)로 Off 가 된 노드는 연결만 끊긴 채 켜져 있을 수 있는데, 그 Node 를 지우면 PodGC 가 아직 도는 파드를 강제 삭제해 다른 노드에 같은 파드가 뜨고(split-brain), 실행 중인 kubelet 은 지워진 Node 를 다시 만들지 않는다. 같은 이유로 `Failed` 도 지우지 않는다. 운영자 신호(ONP 마커 없는 cordon, `do-not-disrupt`, `always-on`)가 있는 Node 는 지우지 않고 `NodeRetained` Event 로 알린다. 삭제는 `reconcileOff` 의 첫 단계, 전원 켜기보다 먼저 일어나고(켠 뒤라면 새 kubelet 이 쓰는 Node 를 지울 수 있다), 관찰한 객체만 지우도록 UID·resourceVersion precondition 을 단다. 스냅샷을 status 에 저장한 뒤에만 지우고, 삭제 자체가 실패하면 `NodeDeleteFailed` 로 알린 채 Node 를 남겨(= Retain) wake 를 막지 않는다. 실측(2026-12-05, microk8s): Node 삭제 약 40초 뒤 PodGC 가 파드 정리, 약 4분 뒤 calico 가 IP 블록 회수, 부팅 때 kubelet 이 새 UID 로 재등록(wake 33초 그대로), NFD·GPU 라벨은 Ready 뒤 33~64초에 복원. **비용**: 운영자 소유 라벨을 Machine·template 에 옮겨 적어야 하고, 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않는다.
 
 **WoL 송신 후 성공 판정.** WoL 매직 패킷은 ack 가 없다 — 패킷이 NIC 에 도달했는지, 도달했는데 BIOS 가 무시했는지, 부팅 중간에 멈췄는지 구분할 수 없다. 그래서 ONP 는 송신 자체의 성공이 아니라 **Node Ready 신호**를 성공의 정의로 삼는다. `bootTimeout` 내 Ready 가 안 오면 Failed. 이 모델은 IPMI/Redfish provider 가 들어와도 그대로 쓰인다 — 전원 명령의 ack 가 있더라도 노드가 실제로 join 했다는 보장은 결국 Node Ready 뿐이다.
 
@@ -363,7 +375,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 [Karpenter](https://karpenter.sh/) 는 workload-aware + pluggable provider 패턴이 이미 정착한 autoscaler 다. NodePool/NodeClaim 추상화, fit 시뮬레이션, consolidation 정책까지 우리가 원하는 것의 상당 부분이 있다.
 
-**트레이드오프**: Karpenter 의 추상화는 **클라우드의 ephemeral 노드 모델**에 깊이 맞춰져 있다. `NodeClaim` 은 인스턴스 타입 카탈로그에서 새 VM을 만드는 것을 전제로 하고, lifecycle 은 provision → register → drain → delete 이다. 물리 노드의 long-lived 모델로 옮기려면 — 같은 노드 객체가 반복해서 `state=Off → Ready → Off` 를 오가는 — `NodeClaim` 의 ephemeral 가정 자체를 깨야 한다. 거기에 instance type 카탈로그, spot/on-demand, provisioner 의 capacity-type 분기 등 우리에게 의미 없는 추상화가 코어에 박혀 있다. 뜯어내는 비용은 from-scratch 보다 크다고 판단했다. 한편 Karpenter 의 fit 시뮬레이션 알고리즘은 ONP 가 **참고는 하되 코드는 다시 쓴다** — 라이선스/호환성 부담이 없고, 우리가 다룰 케이스가 훨씬 작다.
+**트레이드오프**: Karpenter 의 추상화는 **클라우드의 ephemeral 노드 모델**에 깊이 맞춰져 있다. `NodeClaim` 은 인스턴스 타입 카탈로그에서 새 VM을 만드는 것을 전제로 하고, lifecycle 은 provision → register → drain → delete 이다. 물리 노드의 long-lived 모델로 옮기려면 — 같은 Machine 이 반복해서 `state=Off → Ready → Off` 를 오가는(기본값 `nodeRetention: Retain` 이면 같은 Node 객체도) — `NodeClaim` 의 ephemeral 가정 자체를 깨야 한다. 0.8.0 의 `nodeRetention: Delete` 는 Node 객체만 Karpenter 처럼 지우고 다시 등록받을 뿐, 하드웨어와 Machine 은 그대로 재사용한다. 거기에 instance type 카탈로그, spot/on-demand, provisioner 의 capacity-type 분기 등 우리에게 의미 없는 추상화가 코어에 박혀 있다. 뜯어내는 비용은 from-scratch 보다 크다고 판단했다. 한편 Karpenter 의 fit 시뮬레이션 알고리즘은 ONP 가 **참고는 하되 코드는 다시 쓴다** — 라이선스/호환성 부담이 없고, 우리가 다룰 케이스가 훨씬 작다.
 
 ### 4.2 Cluster API + custom infrastructure provider
 
