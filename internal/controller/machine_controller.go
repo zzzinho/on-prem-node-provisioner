@@ -97,6 +97,13 @@ const shutdownPollInterval = 15 * time.Second
 // re-evaluate the drain timeout.
 const drainPollInterval = 10 * time.Second
 
+// nodeReleaseRetryInterval is how soon an Off Machine retries deleting its Node
+// after the delete lost a race with another writer of the Node (a Conflict on the
+// resourceVersion precondition). The node controller marks the Node NotReady in
+// the same instant ONP confirms the power-off, so this is the usual case, not an
+// error; the retry does not wait on a further Node event to come.
+const nodeReleaseRetryInterval = time.Second
+
 // defaultDrainTimeout is the drain budget used when the Machine's NodePool sets
 // no drain.timeoutSeconds (or no pool matches). It mirrors DESIGN.md 3.3.
 const defaultDrainTimeout = 300 * time.Second
@@ -222,7 +229,8 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 	// Under nodeRetention: Delete the Node goes first, before any power-on: once the
 	// board is on, its kubelet may already be using the old Node, and a running
 	// kubelet does not register a deleted one again.
-	if err := r.releaseNode(ctx, m); err != nil {
+	retryRelease, err := r.releaseNode(ctx, m)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// A Node that is up while its Machine reads Off — back after a node loss,
@@ -239,6 +247,9 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		return r.promoteToReady(ctx, m)
 	}
 	if !wakeRequested(m) {
+		if retryRelease {
+			return ctrl.Result{RequeueAfter: nodeReleaseRetryInterval}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -296,44 +307,51 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 // A delete that fails is reported and skipped, not retried as an error: keeping
 // the Node is the Retain behavior, which is safe, while an error would hold back
 // the wake that may follow in this same reconcile. A Node kept for an operator
-// signal is reported the same way.
-func (r *MachineReconciler) releaseNode(ctx context.Context, m *v1alpha1.Machine) error {
+// signal is reported the same way. A Conflict — the Node changed after it was
+// read, as the node controller marks it NotReady in the very instant the
+// power-off is confirmed — is not a failure: it is not reported, and retry asks
+// the caller to requeue so the Node is judged again (and snapshotted afresh).
+func (r *MachineReconciler) releaseNode(ctx context.Context, m *v1alpha1.Machine) (retry bool, err error) {
 	node, hold, err := deletableNode(ctx, r.Client, m)
 	if err != nil {
-		return fmt.Errorf("check whether node %q may be deleted: %w", m.Spec.NodeName, err)
+		return false, fmt.Errorf("check whether node %q may be deleted: %w", m.Spec.NodeName, err)
 	}
 	if hold != "" {
 		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeRetained,
 			"keeping Node %q although its pool asks for nodeRetention: Delete: %s", m.Spec.NodeName, hold)
-		return nil
+		return false, nil
 	}
 	if node == nil {
-		return nil
+		return false, nil
 	}
 
 	daemonSets, err := daemonSetRequests(ctx, r.Client, node.Name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	orig := m.DeepCopy()
 	m.Status.LastNode = snapshotNode(node, daemonSets, metav1.NewTime(r.Clock.Now()))
 	if err := r.Status().Patch(ctx, m, client.MergeFrom(orig)); err != nil {
-		return fmt.Errorf("save snapshot of node %q on machine %q: %w", node.Name, m.Name, err)
+		return false, fmt.Errorf("save snapshot of node %q on machine %q: %w", node.Name, m.Name, err)
 	}
 
 	uid, rv := node.UID, node.ResourceVersion
 	err = r.Delete(ctx, node, client.Preconditions{UID: &uid, ResourceVersion: &rv})
 	switch {
 	case apierrors.IsNotFound(err):
-		return nil
+		return false, nil
+	case apierrors.IsConflict(err):
+		// The Node changed after it was read (usually the node controller marking it
+		// NotReady in this same instant): judge it again on the next reconcile.
+		return true, nil
 	case err != nil:
 		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeDeleteFailed,
 			"could not delete Node %q; keeping it for now: %v", node.Name, err)
-		return nil
+		return false, nil
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonNodeDeleted,
 		"deleted Node %q of the powered-off Machine (nodeRetention: Delete); the kubelet registers it again on boot", node.Name)
-	return nil
+	return false, nil
 }
 
 // reconcileBooting promotes to Ready when the Node is Ready, fails on timeout,
