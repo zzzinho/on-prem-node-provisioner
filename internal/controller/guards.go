@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -127,10 +128,97 @@ func nodeIsReady(ctx context.Context, c client.Client, nodeName string) (bool, e
 		}
 		return false, err
 	}
+	return isNodeReady(&node), nil
+}
+
+// isNodeReady reports whether the Node's Ready condition is True.
+func isNodeReady(node *corev1.Node) bool {
 	for _, cond := range node.Status.Conditions {
 		if cond.Type == corev1.NodeReady {
-			return cond.Status == corev1.ConditionTrue, nil
+			return cond.Status == corev1.ConditionTrue
 		}
 	}
-	return false, nil
+	return false
+}
+
+// deletableNode answers whether ONP may delete the Node of an Off Machine, under
+// NodePool nodeRetention: Delete. It returns the Node to delete, or nil; and when
+// the Node is kept only because an operator marked it, hold names why, so the
+// caller can say so.
+//
+// A Node is deletable only when every one of these holds:
+//   - the Machine is Off because ONP powered it off (Ready condition reason
+//     PoweredOff). A node lost outside ONP (NodeLost) may still be running, cut
+//     off: deleting its Node would let pod garbage collection force-delete pods
+//     that are still running there, and a running kubelet does not re-register.
+//   - exactly one NodePool claims the Machine, and its nodeRetention is Delete;
+//   - the Node exists and is not Ready;
+//   - no kubelet has written it since the power-off (see kubeletSeenSince): a
+//     Node registered or heartbeated after it belongs to a host switched on by
+//     hand, whose running kubelet would not register it again. It is about to be
+//     adopted, so this is not reported as a hold;
+//   - no operator signal is on it (see operatorHold): those live only on the
+//     Node and would be lost with it.
+func deletableNode(ctx context.Context, c client.Client, m *v1alpha1.Machine) (node *corev1.Node, hold string, err error) {
+	poweredOff, ok := poweredOffByONP(m)
+	if m.Status.State != v1alpha1.MachineStateOff || !ok {
+		return nil, "", nil
+	}
+	pool, conflict, err := poolForMachine(ctx, c, m)
+	if err != nil || len(conflict) > 0 || pool == nil || pool.Spec.NodeRetention != v1alpha1.NodeRetentionDelete {
+		return nil, "", err
+	}
+	node, err = backingNode(ctx, c, m.Spec.NodeName)
+	if err != nil || node == nil || isNodeReady(node) || kubeletSeenSince(node, poweredOff) {
+		return nil, "", err
+	}
+	if hold := operatorHold(node); hold != "" {
+		return nil, hold, nil
+	}
+	return node, "", nil
+}
+
+// poweredOffByONP returns when ONP confirmed its own power-off of the Machine
+// (reconcileShuttingDown), and false when the Machine went Off some other way —
+// node loss, initialization — or before status.powerOffTime was recorded.
+func poweredOffByONP(m *v1alpha1.Machine) (time.Time, bool) {
+	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
+	if c == nil || c.Reason != reasonPoweredOff || m.Status.PowerOffTime == nil {
+		return time.Time{}, false
+	}
+	return m.Status.PowerOffTime.Time, true
+}
+
+// kubeletSeenSince reports whether a kubelet has written the Node after since:
+// the Node was created after it, or a condition carries a later heartbeat. The
+// controller confirms a power-off only once the Node is NotReady — after the
+// kubelet's last status update — so a powered-off host's Node shows neither.
+// Heartbeats are stamped by the kubelet's clock, the anchor by the controller's;
+// a skew can only make this answer true, keeping the Node.
+func kubeletSeenSince(node *corev1.Node, since time.Time) bool {
+	if node.CreationTimestamp.After(since) {
+		return true
+	}
+	for _, c := range node.Status.Conditions {
+		if c.LastHeartbeatTime.After(since) {
+			return true
+		}
+	}
+	return false
+}
+
+// operatorHold names the operator signal on the Node that only the Node records,
+// or "" when there is none: a cordon ONP did not place, the do-not-disrupt
+// annotation, or the always-on label.
+func operatorHold(node *corev1.Node) string {
+	_, onpCordon := node.Annotations[v1alpha1.AnnotationCordonedByONP]
+	switch {
+	case node.Spec.Unschedulable && !onpCordon:
+		return "it is cordoned, and not by ONP"
+	case node.Annotations[v1alpha1.AnnotationDoNotDisrupt] == v1alpha1.AnnotationDoNotDisruptValue:
+		return fmt.Sprintf("it is annotated %s=%s", v1alpha1.AnnotationDoNotDisrupt, v1alpha1.AnnotationDoNotDisruptValue)
+	case node.Labels[v1alpha1.LabelAlwaysOn] == v1alpha1.LabelAlwaysOnValue:
+		return fmt.Sprintf("it is labeled %s=%s", v1alpha1.LabelAlwaysOn, v1alpha1.LabelAlwaysOnValue)
+	}
+	return ""
 }

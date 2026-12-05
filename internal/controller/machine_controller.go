@@ -76,6 +76,9 @@ const (
 	reasonReservedLabel    = "ReservedLabel"
 	reasonTemplateRejected = "TemplateRejected"
 	reasonAdopted          = "Adopted"
+	reasonNodeDeleted      = "NodeDeleted"
+	reasonNodeRetained     = "NodeRetained"
+	reasonNodeDeleteFailed = "NodeDeleteFailed"
 )
 
 // duplicateNodeRecheck is how often a Machine held because another Machine
@@ -143,7 +146,7 @@ type MachineReconciler struct {
 // +kubebuilder:rbac:groups=onp.io,resources=machines,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=onp.io,resources=machines/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=onp.io,resources=nodepools,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -216,6 +219,12 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 	if err := r.removeDrainAnnotation(ctx, m); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Under nodeRetention: Delete the Node goes first, before any power-on: once the
+	// board is on, its kubelet may already be using the old Node, and a running
+	// kubelet does not register a deleted one again.
+	if err := r.releaseNode(ctx, m); err != nil {
+		return ctrl.Result{}, err
+	}
 	// A Node that is up while its Machine reads Off — back after a node loss,
 	// powered on by hand, or a Machine created over a running node — is adopted as
 	// it is: no power-on, straight to Ready, so a running host is never reported
@@ -275,6 +284,56 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		"powered on via provider %q; waiting for Node %q to become Ready", m.Spec.Power.Provider, m.Spec.NodeName)
 
 	return ctrl.Result{RequeueAfter: r.requeueForBoot(m)}, nil
+}
+
+// releaseNode deletes the Node of a Machine ONP powered off, when its NodePool
+// asks for nodeRetention: Delete (see deletableNode for the conditions). It first
+// stores a snapshot of the Node in status.lastNode, for the fit to read while the
+// Node is gone, and deletes only once that is saved. The delete is pinned to the
+// UID and resourceVersion it judged, so a Node that changed in between — or was
+// registered afresh — is not the one removed.
+//
+// A delete that fails is reported and skipped, not retried as an error: keeping
+// the Node is the Retain behavior, which is safe, while an error would hold back
+// the wake that may follow in this same reconcile. A Node kept for an operator
+// signal is reported the same way.
+func (r *MachineReconciler) releaseNode(ctx context.Context, m *v1alpha1.Machine) error {
+	node, hold, err := deletableNode(ctx, r.Client, m)
+	if err != nil {
+		return fmt.Errorf("check whether node %q may be deleted: %w", m.Spec.NodeName, err)
+	}
+	if hold != "" {
+		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeRetained,
+			"keeping Node %q although its pool asks for nodeRetention: Delete: %s", m.Spec.NodeName, hold)
+		return nil
+	}
+	if node == nil {
+		return nil
+	}
+
+	daemonSets, err := daemonSetRequests(ctx, r.Client, node.Name)
+	if err != nil {
+		return err
+	}
+	orig := m.DeepCopy()
+	m.Status.LastNode = snapshotNode(node, daemonSets, metav1.NewTime(r.Clock.Now()))
+	if err := r.Status().Patch(ctx, m, client.MergeFrom(orig)); err != nil {
+		return fmt.Errorf("save snapshot of node %q on machine %q: %w", node.Name, m.Name, err)
+	}
+
+	uid, rv := node.UID, node.ResourceVersion
+	err = r.Delete(ctx, node, client.Preconditions{UID: &uid, ResourceVersion: &rv})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeDeleteFailed,
+			"could not delete Node %q; keeping it for now: %v", node.Name, err)
+		return nil
+	}
+	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonNodeDeleted,
+		"deleted Node %q of the powered-off Machine (nodeRetention: Delete); the kubelet registers it again on boot", node.Name)
+	return nil
 }
 
 // reconcileBooting promotes to Ready when the Node is Ready, fails on timeout,
@@ -344,6 +403,7 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 	}
 	m.Status.State = v1alpha1.MachineStateReady
 	m.Status.BootStartTime = nil
+	m.Status.PowerOffTime = nil
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionTrue, reasonReady, "backing Node is Ready")
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Ready: %w", m.Name, err)
@@ -714,8 +774,10 @@ func (r *MachineReconciler) reconcileShuttingDown(ctx context.Context, m *v1alph
 		return ctrl.Result{RequeueAfter: r.requeueForShutdown(m)}, nil
 	}
 
+	powerOff := metav1.NewTime(r.Clock.Now())
 	m.Status.State = v1alpha1.MachineStateOff
 	m.Status.ShutdownStartTime = nil
+	m.Status.PowerOffTime = &powerOff
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reasonPoweredOff,
 		fmt.Sprintf("Node %q is no longer Ready; power-off complete", m.Spec.NodeName))
 	if err := r.Status().Update(ctx, m); err != nil {
@@ -1178,12 +1240,17 @@ func isWorkload(pod *corev1.Pod) bool {
 	if _, ok := pod.Annotations[mirrorPodAnnotation]; ok {
 		return false
 	}
+	return !ownedByDaemonSet(pod)
+}
+
+// ownedByDaemonSet reports whether a DaemonSet owns the pod.
+func ownedByDaemonSet(pod *corev1.Pod) bool {
 	for _, ref := range pod.OwnerReferences {
 		if ref.Kind == "DaemonSet" {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // isDrainable reports whether a drain should evict the pod. It is the workload set

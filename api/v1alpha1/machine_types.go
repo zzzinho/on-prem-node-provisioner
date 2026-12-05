@@ -161,6 +161,26 @@ type MachineStatus struct {
 	// +optional
 	NotReadySince *metav1.Time `json:"notReadySince,omitempty"`
 
+	// PowerOffTime is when the controller confirmed ONP's own power-off — the
+	// ShuttingDown -> Off transition, on seeing the Node go NotReady. It is the
+	// anchor nodeRetention: Delete judges the Node by: a Node created, or
+	// heartbeated by its kubelet, after this instant means the host was switched
+	// on again (by hand), so its Node is not deleted. By then the kubelet has
+	// stopped, so its last status update precedes this. It is cleared when the
+	// Machine is next Ready. Like the other timestamps it is an explicit field,
+	// not a Condition's lastTransitionTime, which only moves when the condition's
+	// status changes.
+	// +optional
+	PowerOffTime *metav1.Time `json:"powerOffTime,omitempty"`
+
+	// LastNode is what the backing Node looked like just before ONP deleted it
+	// (NodePool nodeRetention: Delete). While the Node is gone, the scale-up fit
+	// reads it in the Node's place, so the labels, taints and allocatable the
+	// kubelet and node-feature discovery bring back on boot still count. A Node
+	// that exists always wins over it. It is never written back onto a Node.
+	// +optional
+	LastNode *NodeSnapshot `json:"lastNode,omitempty"`
+
 	// Conditions follow the standard Kubernetes condition pattern.
 	// +listType=map
 	// +listMapKey=type
@@ -168,6 +188,32 @@ type MachineStatus struct {
 	// +patchMergeKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// NodeSnapshot records the parts of a Node the scale-up fit needs, taken just
+// before ONP deletes the Node of a powered-off Machine.
+type NodeSnapshot struct {
+	// Time is when the snapshot was taken.
+	Time metav1.Time `json:"time"`
+
+	// Labels are the Node's labels.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+
+	// Taints are the Node's taints that outlive a reboot: the
+	// node.kubernetes.io/* lifecycle taints are left out.
+	// +optional
+	Taints []corev1.Taint `json:"taints,omitempty"`
+
+	// Allocatable is the allocatable the Node last reported.
+	// +optional
+	Allocatable corev1.ResourceList `json:"allocatable,omitempty"`
+
+	// DaemonSetRequests sums the requests of the DaemonSet pods bound to the Node.
+	// Pod garbage collection removes them with the Node, and the DaemonSet puts
+	// them back once the node boots, so the fit still subtracts them.
+	// +optional
+	DaemonSetRequests corev1.ResourceList `json:"daemonSetRequests,omitempty"`
 }
 
 // +kubebuilder:object:root=true

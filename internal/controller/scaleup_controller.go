@@ -173,6 +173,11 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			if err != nil {
 				return ctrl.Result{}, err
 			}
+			if real == nil {
+				// The Node was deleted while off (nodeRetention: Delete); its last
+				// snapshot stands in, through the same rules as a real Node.
+				real, bound = standInNode(m, bound)
+			}
 			node := nodeForMachine(m, pool, real, bound)
 			if !scheduler.Fit(&pod, node, onVolumeNode).Fits {
 				continue
@@ -394,6 +399,26 @@ func isExtendedResource(name corev1.ResourceName) bool {
 // their place once it boots: everything but finished pods and pods already being
 // deleted, which the kubelet clears as it comes up.
 func boundRequests(ctx context.Context, c client.Client, nodeName string) (corev1.ResourceList, error) {
+	return requestsOnNode(ctx, c, nodeName, holdsPlace)
+}
+
+// daemonSetRequests sums the requests of the DaemonSet pods bound to nodeName
+// that still hold their place (see holdsPlace).
+func daemonSetRequests(ctx context.Context, c client.Client, nodeName string) (corev1.ResourceList, error) {
+	return requestsOnNode(ctx, c, nodeName, func(pod *corev1.Pod) bool {
+		return holdsPlace(pod) && ownedByDaemonSet(pod)
+	})
+}
+
+// holdsPlace reports whether a pod bound to a node still takes room there: it is
+// neither finished nor already being deleted.
+func holdsPlace(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp == nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
+}
+
+// requestsOnNode sums the requests of the pods bound to nodeName that include
+// accepts.
+func requestsOnNode(ctx context.Context, c client.Client, nodeName string, include func(*corev1.Pod) bool) (corev1.ResourceList, error) {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods, client.MatchingFields{IndexPodNodeName: nodeName}); err != nil {
 		return nil, fmt.Errorf("list pods on node %q: %w", nodeName, err)
@@ -401,7 +426,7 @@ func boundRequests(ctx context.Context, c client.Client, nodeName string) (corev
 	total := corev1.ResourceList{}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		if !include(pod) {
 			continue
 		}
 		for name, q := range resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{}) {
