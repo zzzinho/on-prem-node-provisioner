@@ -580,10 +580,15 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 		return ctrl.Result{}, err
 	}
 	if cordoned {
-		// The scheduler may still bind a pod here until it sees the cordon; give it
-		// one poll before judging the node empty, or a pod placed a moment ago could
-		// ride the node down.
+		// Nothing else on the cordon pass. This requeue is only the safety net: the
+		// cordon patch is itself a Node event that brings the Machine straight back,
+		// so the settle is enforced by cordonSettleWait, not by this requeue.
 		return ctrl.Result{RequeueAfter: drainPollInterval}, nil
+	}
+	// Until the scheduler has seen the cordon it may still bind pods here: neither
+	// evict (a replacement could land right back) nor judge the node empty.
+	if wait := r.cordonSettleWait(m); wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
 	// The node is empty for power-off once no workload pods remain — including any
@@ -739,6 +744,26 @@ func (r *MachineReconciler) drainTimedOut(m *v1alpha1.Machine, timeout time.Dura
 		return false
 	}
 	return r.Clock.Since(m.Status.DrainStartTime.Time) > timeout
+}
+
+// cordonSettleWait reports how much longer a Draining Machine's node must stay
+// cordoned before the drain may act on it; zero or less means it may. The
+// scheduler can still bind a pod until it sees the cordon: an eviction's
+// replacement could land right back, and a pod bound a moment ago would ride the
+// node down. So both evictions and the empty-node judgment wait out one
+// drainPollInterval first. This holds for a node an operator cordoned in advance
+// too, and it is kept by the clock rather than by event order, since the cordon
+// patch's own Node event (or any other) can bring the Machine back at once.
+//
+// The wait is counted from DrainStartTime, which is stamped just before the
+// cordon, rather than from the cordon itself: a cordon that lands late (its patch
+// kept failing) settles for less. A missing DrainStartTime does not wait, by the
+// same half-written-status reasoning as drainTimedOut.
+func (r *MachineReconciler) cordonSettleWait(m *v1alpha1.Machine) time.Duration {
+	if m.Status.DrainStartTime == nil {
+		return 0
+	}
+	return drainPollInterval - r.Clock.Since(m.Status.DrainStartTime.Time)
 }
 
 // shutdownTimedOut reports whether the Machine has been ShuttingDown longer than
