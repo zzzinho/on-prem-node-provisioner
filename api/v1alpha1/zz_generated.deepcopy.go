@@ -197,6 +197,10 @@ func (in *MachineStatus) DeepCopyInto(out *MachineStatus) {
 		in, out := &in.NotReadySince, &out.NotReadySince
 		*out = (*in).DeepCopy()
 	}
+	if in.PowerOffTime != nil {
+		in, out := &in.PowerOffTime, &out.PowerOffTime
+		*out = (*in).DeepCopy()
+	}
 	if in.LastNode != nil {
 		in, out := &in.LastNode, &out.LastNode
 		*out = new(NodeSnapshot)

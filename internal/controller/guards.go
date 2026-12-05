@@ -153,10 +153,15 @@ func isNodeReady(node *corev1.Node) bool {
 //     that are still running there, and a running kubelet does not re-register.
 //   - exactly one NodePool claims the Machine, and its nodeRetention is Delete;
 //   - the Node exists and is not Ready;
+//   - no kubelet has written it since the power-off (see kubeletSeenSince): a
+//     Node registered or heartbeated after it belongs to a host switched on by
+//     hand, whose running kubelet would not register it again. It is about to be
+//     adopted, so this is not reported as a hold;
 //   - no operator signal is on it (see operatorHold): those live only on the
 //     Node and would be lost with it.
 func deletableNode(ctx context.Context, c client.Client, m *v1alpha1.Machine) (node *corev1.Node, hold string, err error) {
-	if m.Status.State != v1alpha1.MachineStateOff || !poweredOffByONP(m) {
+	poweredOff, ok := poweredOffByONP(m)
+	if m.Status.State != v1alpha1.MachineStateOff || !ok {
 		return nil, "", nil
 	}
 	pool, conflict, err := poolForMachine(ctx, c, m)
@@ -164,7 +169,7 @@ func deletableNode(ctx context.Context, c client.Client, m *v1alpha1.Machine) (n
 		return nil, "", err
 	}
 	node, err = backingNode(ctx, c, m.Spec.NodeName)
-	if err != nil || node == nil || isNodeReady(node) {
+	if err != nil || node == nil || isNodeReady(node) || kubeletSeenSince(node, poweredOff) {
 		return nil, "", err
 	}
 	if hold := operatorHold(node); hold != "" {
@@ -173,11 +178,33 @@ func deletableNode(ctx context.Context, c client.Client, m *v1alpha1.Machine) (n
 	return node, "", nil
 }
 
-// poweredOffByONP reports whether the Machine went Off through ONP's own
-// power-off (reconcileShuttingDown), rather than by node loss or initialization.
-func poweredOffByONP(m *v1alpha1.Machine) bool {
+// poweredOffByONP returns when ONP confirmed its own power-off of the Machine
+// (reconcileShuttingDown), and false when the Machine went Off some other way —
+// node loss, initialization — or before status.powerOffTime was recorded.
+func poweredOffByONP(m *v1alpha1.Machine) (time.Time, bool) {
 	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
-	return c != nil && c.Reason == reasonPoweredOff
+	if c == nil || c.Reason != reasonPoweredOff || m.Status.PowerOffTime == nil {
+		return time.Time{}, false
+	}
+	return m.Status.PowerOffTime.Time, true
+}
+
+// kubeletSeenSince reports whether a kubelet has written the Node after since:
+// the Node was created after it, or a condition carries a later heartbeat. The
+// controller confirms a power-off only once the Node is NotReady — after the
+// kubelet's last status update — so a powered-off host's Node shows neither.
+// Heartbeats are stamped by the kubelet's clock, the anchor by the controller's;
+// a skew can only make this answer true, keeping the Node.
+func kubeletSeenSince(node *corev1.Node, since time.Time) bool {
+	if node.CreationTimestamp.After(since) {
+		return true
+	}
+	for _, c := range node.Status.Conditions {
+		if c.LastHeartbeatTime.After(since) {
+			return true
+		}
+	}
+	return false
 }
 
 // operatorHold names the operator signal on the Node that only the Node records,

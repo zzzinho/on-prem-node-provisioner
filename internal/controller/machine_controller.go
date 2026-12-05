@@ -403,6 +403,7 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 	}
 	m.Status.State = v1alpha1.MachineStateReady
 	m.Status.BootStartTime = nil
+	m.Status.PowerOffTime = nil
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionTrue, reasonReady, "backing Node is Ready")
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Ready: %w", m.Name, err)
@@ -773,8 +774,10 @@ func (r *MachineReconciler) reconcileShuttingDown(ctx context.Context, m *v1alph
 		return ctrl.Result{RequeueAfter: r.requeueForShutdown(m)}, nil
 	}
 
+	powerOff := metav1.NewTime(r.Clock.Now())
 	m.Status.State = v1alpha1.MachineStateOff
 	m.Status.ShutdownStartTime = nil
+	m.Status.PowerOffTime = &powerOff
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reasonPoweredOff,
 		fmt.Sprintf("Node %q is no longer Ready; power-off complete", m.Spec.NodeName))
 	if err := r.Status().Update(ctx, m); err != nil {

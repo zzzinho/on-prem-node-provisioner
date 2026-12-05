@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +38,11 @@ func offMachine(reason string, annotations map[string]string) *v1alpha1.Machine 
 	m := machine(v1alpha1.MachineStateOff, annotations)
 	m.Labels = map[string]string{"onp.io/pool": "edge"}
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, "test")
+	if reason == reasonPoweredOff {
+		// After the fixtures' Node timestamps, which are zero unless a test sets them.
+		now := metav1.Now()
+		m.Status.PowerOffTime = &now
+	}
 	return m
 }
 
@@ -473,5 +479,175 @@ func TestScaleUpWakesMachineWithDeletedNodeBySnapshot(t *testing.T) {
 
 	if !wokenMachines(t, cl)["node-a"] {
 		t.Error("node-a not woken, want it matched by its snapshot labels")
+	}
+}
+
+// offAt is when the fixtures' Machine was confirmed Off, a fixed instant before
+// the fake clock's now so node timestamps can be placed around it.
+func offAtFixture(f *reconcilerFixture) time.Time {
+	return f.clock.Now().Add(-10 * time.Minute)
+}
+
+// withPowerOffTime stamps the Machine's power-off confirmation time.
+func withPowerOffTime(m *v1alpha1.Machine, at time.Time) *v1alpha1.Machine {
+	t := metav1.NewTime(at)
+	m.Status.PowerOffTime = &t
+	return m
+}
+
+// heartbeatAt sets the Node's Ready condition heartbeat.
+func heartbeatAt(n *corev1.Node, at time.Time) *corev1.Node {
+	for i := range n.Status.Conditions {
+		n.Status.Conditions[i].LastHeartbeatTime = metav1.NewTime(at)
+	}
+	return n
+}
+
+// TestReconcileOffKeepsNodeAKubeletWroteAfterPowerOff: a kubelet seen alive after
+// ONP confirmed the power-off — a Node registered afresh, or an old Node with a
+// later heartbeat — means the host was switched on by hand. Its Node is not
+// deleted (a running kubelet would not register it again) and is adopted once
+// Ready; no NodeRetained, as no operator signal is involved.
+func TestReconcileOffKeepsNodeAKubeletWroteAfterPowerOff(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		node func(off time.Time) *corev1.Node
+	}{
+		{
+			name: "Node registered after the power-off, not Ready yet",
+			node: func(off time.Time) *corev1.Node {
+				n := notReadyNode("node-a")
+				n.CreationTimestamp = metav1.NewTime(off.Add(5 * time.Minute))
+				return n
+			},
+		},
+		{
+			name: "old Node whose kubelet heartbeat is after the power-off",
+			node: func(off time.Time) *corev1.Node {
+				n := poweredOffNode()
+				n.CreationTimestamp = metav1.NewTime(off.Add(-24 * time.Hour))
+				return heartbeatAt(n, off.Add(3*time.Minute))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, retentionPool("edge", v1alpha1.NodeRetentionDelete))
+			off := offAtFixture(f)
+			mustCreate(t, f, withPowerOffTime(offMachine(reasonPoweredOff, nil), off), tt.node(off))
+
+			f.reconcile(t)
+
+			if !f.nodeExists(t) {
+				t.Fatal("Node deleted although a kubelet wrote it after the power-off")
+			}
+			if hasEvent(f.events(t), reasonNodeRetained) {
+				t.Errorf("want no %s for a host switched on by hand", reasonNodeRetained)
+			}
+
+			// The kubelet reports Ready: the running host is adopted.
+			n := f.getNode(t, "node-a")
+			n.Status.Conditions = readyNode("node-a").Status.Conditions
+			if err := f.cl.Status().Update(context.Background(), n); err != nil {
+				t.Fatalf("mark node Ready: %v", err)
+			}
+			f.reconcile(t)
+			if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateReady {
+				t.Errorf("state = %q, want Ready (adopted)", got)
+			}
+		})
+	}
+}
+
+// TestReconcileOffDeletesNodeOnRealShutdownTimeline: the normal power-off is not
+// held back. The timeline is the 2026-12-05 cluster's: the kubelet's last
+// heartbeat came well before the Node went NotReady (Unknown after the node
+// monitor grace), and ONP confirmed Off on observing that.
+func TestReconcileOffDeletesNodeOnRealShutdownTimeline(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, retentionPool("edge", v1alpha1.NodeRetentionDelete))
+	off := offAtFixture(f) // 15:01:36 — Off confirmed
+	shutdownStart := off.Add(-49 * time.Second)
+	n := poweredOffNode()
+	n.CreationTimestamp = metav1.NewTime(off.Add(-17 * time.Minute)) // registered at the previous boot
+	n = heartbeatAt(n, shutdownStart.Add(3*time.Second))             // last kubelet status, before it stopped
+	m := withPowerOffTime(offMachine(reasonPoweredOff, nil), off)
+	mustCreate(t, f, m, n)
+
+	f.reconcile(t)
+
+	if f.nodeExists(t) {
+		t.Fatal("Node kept, want the normal power-off to delete it")
+	}
+}
+
+// TestReconcileOffKeepsNodeWithoutPowerOffTime: a Machine that went Off before
+// powerOffTime existed (an older controller) has no anchor to judge the kubelet
+// by, so its Node is kept until the next ONP power-off stamps one.
+func TestReconcileOffKeepsNodeWithoutPowerOffTime(t *testing.T) {
+	t.Parallel()
+
+	m := offMachine(reasonPoweredOff, nil)
+	m.Status.PowerOffTime = nil
+	f := newFixture(t, m, retentionPool("edge", v1alpha1.NodeRetentionDelete), poweredOffNode())
+
+	f.reconcile(t)
+
+	if !f.nodeExists(t) {
+		t.Fatal("Node deleted without a powerOffTime anchor")
+	}
+}
+
+func mustCreate(t *testing.T, f *reconcilerFixture, objs ...client.Object) {
+	t.Helper()
+	for _, o := range objs {
+		if err := f.cl.Create(context.Background(), o); err != nil {
+			t.Fatalf("create %s: %v", o.GetName(), err)
+		}
+		if m, ok := o.(*v1alpha1.Machine); ok {
+			// Create drops status under the status subresource; write it back.
+			if err := f.cl.Status().Update(context.Background(), m); err != nil {
+				t.Fatalf("set status of %s: %v", m.Name, err)
+			}
+		}
+	}
+}
+
+// TestPowerOffTimeStampedOnOffClearedOnReady: the Off transition of ONP's own
+// power-off records powerOffTime; the next Ready clears it.
+func TestPowerOffTimeStampedOnOffClearedOnReady(t *testing.T) {
+	t.Parallel()
+
+	m := machine(v1alpha1.MachineStateShuttingDown, nil)
+	m.Labels = map[string]string{"onp.io/pool": "edge"}
+	f := newFixture(t, retentionPool("edge", v1alpha1.NodeRetentionRetain))
+	start := metav1.NewTime(f.clock.Now().Add(-time.Minute))
+	m.Status.ShutdownStartTime = &start
+	down := notReadyNode("node-a")
+	down.Status.Conditions[0].LastTransitionTime = metav1.NewTime(f.clock.Now())
+	mustCreate(t, f, m, down)
+
+	f.reconcile(t)
+	got := f.getMachine(t)
+	if got.Status.State != v1alpha1.MachineStateOff || got.Status.PowerOffTime == nil {
+		t.Fatalf("state %q powerOffTime %v, want Off with powerOffTime set", got.Status.State, got.Status.PowerOffTime)
+	}
+	if d := f.clock.Now().Sub(got.Status.PowerOffTime.Time); d < 0 || d >= time.Second {
+		t.Errorf("powerOffTime = %v, want the controller clock %v", got.Status.PowerOffTime.Time, f.clock.Now())
+	}
+
+	// Powered on again: adopted to Ready, the anchor is dropped.
+	n := f.getNode(t, "node-a")
+	n.Status.Conditions = readyNode("node-a").Status.Conditions
+	if err := f.cl.Status().Update(context.Background(), n); err != nil {
+		t.Fatalf("mark node Ready: %v", err)
+	}
+	f.reconcile(t)
+	if got := f.getMachine(t); got.Status.State != v1alpha1.MachineStateReady || got.Status.PowerOffTime != nil {
+		t.Errorf("state %q powerOffTime %v, want Ready with powerOffTime cleared", got.Status.State, got.Status.PowerOffTime)
 	}
 }

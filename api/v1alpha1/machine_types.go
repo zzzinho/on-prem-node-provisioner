@@ -161,6 +161,18 @@ type MachineStatus struct {
 	// +optional
 	NotReadySince *metav1.Time `json:"notReadySince,omitempty"`
 
+	// PowerOffTime is when the controller confirmed ONP's own power-off — the
+	// ShuttingDown -> Off transition, on seeing the Node go NotReady. It is the
+	// anchor nodeRetention: Delete judges the Node by: a Node created, or
+	// heartbeated by its kubelet, after this instant means the host was switched
+	// on again (by hand), so its Node is not deleted. By then the kubelet has
+	// stopped, so its last status update precedes this. It is cleared when the
+	// Machine is next Ready. Like the other timestamps it is an explicit field,
+	// not a Condition's lastTransitionTime, which only moves when the condition's
+	// status changes.
+	// +optional
+	PowerOffTime *metav1.Time `json:"powerOffTime,omitempty"`
+
 	// LastNode is what the backing Node looked like just before ONP deleted it
 	// (NodePool nodeRetention: Delete). While the Node is gone, the scale-up fit
 	// reads it in the Node's place, so the labels, taints and allocatable the
