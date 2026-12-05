@@ -204,6 +204,23 @@ spec:
                 format: int32
                 minimum: 0
                 type: integer
+              nodeRetention:
+                default: Retain
+                description: |-
+                  NodeRetention decides what happens to a member's Node object once ONP has
+                  powered the Machine off. Retain (the default) keeps it, NotReady, as every
+                  release before 0.8.0 did. Delete removes it, so a powered-off node and its
+                  pods leave the API like a scaled-in cloud node; the kubelet registers a fresh
+                  Node on the next boot. Only a power-off ONP itself completed deletes the
+                  Node — never a node lost outside ONP, which may still be running — and a
+                  Node carrying an operator's cordon, do-not-disrupt or always-on is kept.
+                  Retain is the default because a deleted Node takes every label, annotation
+                  and taint an operator set by hand with it; declare those on the Machine or
+                  the pool template, which ONP re-applies on wake, before choosing Delete.
+                enum:
+                - Retain
+                - Delete
+                type: string
               template:
                 description: |-
                   Template holds the labels and taints applied to a Node once its Machine

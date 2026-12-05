@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -127,10 +128,70 @@ func nodeIsReady(ctx context.Context, c client.Client, nodeName string) (bool, e
 		}
 		return false, err
 	}
+	return isNodeReady(&node), nil
+}
+
+// isNodeReady reports whether the Node's Ready condition is True.
+func isNodeReady(node *corev1.Node) bool {
 	for _, cond := range node.Status.Conditions {
 		if cond.Type == corev1.NodeReady {
-			return cond.Status == corev1.ConditionTrue, nil
+			return cond.Status == corev1.ConditionTrue
 		}
 	}
-	return false, nil
+	return false
+}
+
+// deletableNode answers whether ONP may delete the Node of an Off Machine, under
+// NodePool nodeRetention: Delete. It returns the Node to delete, or nil; and when
+// the Node is kept only because an operator marked it, hold names why, so the
+// caller can say so.
+//
+// A Node is deletable only when every one of these holds:
+//   - the Machine is Off because ONP powered it off (Ready condition reason
+//     PoweredOff). A node lost outside ONP (NodeLost) may still be running, cut
+//     off: deleting its Node would let pod garbage collection force-delete pods
+//     that are still running there, and a running kubelet does not re-register.
+//   - exactly one NodePool claims the Machine, and its nodeRetention is Delete;
+//   - the Node exists and is not Ready;
+//   - no operator signal is on it (see operatorHold): those live only on the
+//     Node and would be lost with it.
+func deletableNode(ctx context.Context, c client.Client, m *v1alpha1.Machine) (node *corev1.Node, hold string, err error) {
+	if m.Status.State != v1alpha1.MachineStateOff || !poweredOffByONP(m) {
+		return nil, "", nil
+	}
+	pool, conflict, err := poolForMachine(ctx, c, m)
+	if err != nil || len(conflict) > 0 || pool == nil || pool.Spec.NodeRetention != v1alpha1.NodeRetentionDelete {
+		return nil, "", err
+	}
+	node, err = backingNode(ctx, c, m.Spec.NodeName)
+	if err != nil || node == nil || isNodeReady(node) {
+		return nil, "", err
+	}
+	if hold := operatorHold(node); hold != "" {
+		return nil, hold, nil
+	}
+	return node, "", nil
+}
+
+// poweredOffByONP reports whether the Machine went Off through ONP's own
+// power-off (reconcileShuttingDown), rather than by node loss or initialization.
+func poweredOffByONP(m *v1alpha1.Machine) bool {
+	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
+	return c != nil && c.Reason == reasonPoweredOff
+}
+
+// operatorHold names the operator signal on the Node that only the Node records,
+// or "" when there is none: a cordon ONP did not place, the do-not-disrupt
+// annotation, or the always-on label.
+func operatorHold(node *corev1.Node) string {
+	_, onpCordon := node.Annotations[v1alpha1.AnnotationCordonedByONP]
+	switch {
+	case node.Spec.Unschedulable && !onpCordon:
+		return "it is cordoned, and not by ONP"
+	case node.Annotations[v1alpha1.AnnotationDoNotDisrupt] == v1alpha1.AnnotationDoNotDisruptValue:
+		return fmt.Sprintf("it is annotated %s=%s", v1alpha1.AnnotationDoNotDisrupt, v1alpha1.AnnotationDoNotDisruptValue)
+	case node.Labels[v1alpha1.LabelAlwaysOn] == v1alpha1.LabelAlwaysOnValue:
+		return fmt.Sprintf("it is labeled %s=%s", v1alpha1.LabelAlwaysOn, v1alpha1.LabelAlwaysOnValue)
+	}
+	return ""
 }

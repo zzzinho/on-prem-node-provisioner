@@ -53,7 +53,33 @@ type NodePoolSpec struct {
 	// M3.0 only stores it.
 	// +optional
 	Drain DrainSpec `json:"drain,omitempty"`
+
+	// NodeRetention decides what happens to a member's Node object once ONP has
+	// powered the Machine off. Retain (the default) keeps it, NotReady, as every
+	// release before 0.8.0 did. Delete removes it, so a powered-off node and its
+	// pods leave the API like a scaled-in cloud node; the kubelet registers a fresh
+	// Node on the next boot. Only a power-off ONP itself completed deletes the
+	// Node — never a node lost outside ONP, which may still be running — and a
+	// Node carrying an operator's cordon, do-not-disrupt or always-on is kept.
+	// Retain is the default because a deleted Node takes every label, annotation
+	// and taint an operator set by hand with it; declare those on the Machine or
+	// the pool template, which ONP re-applies on wake, before choosing Delete.
+	// +kubebuilder:validation:Enum=Retain;Delete
+	// +kubebuilder:default=Retain
+	// +optional
+	NodeRetention NodeRetentionPolicy `json:"nodeRetention,omitempty"`
 }
+
+// NodeRetentionPolicy says whether a powered-off Machine keeps its Node object.
+type NodeRetentionPolicy string
+
+const (
+	// NodeRetentionRetain keeps the Node object, NotReady, while the Machine is off.
+	NodeRetentionRetain NodeRetentionPolicy = "Retain"
+	// NodeRetentionDelete deletes the Node object once ONP has powered the Machine
+	// off.
+	NodeRetentionDelete NodeRetentionPolicy = "Delete"
+)
 
 // NodePoolTemplate is the Node-shaping hint applied when a Machine in the pool
 // becomes Ready. It is merged with Machine.spec.labels. Consumed in M3.2+.

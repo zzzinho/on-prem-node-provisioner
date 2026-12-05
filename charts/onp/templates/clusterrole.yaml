@@ -1,5 +1,6 @@
 # Rules mirror config/rbac/role.yaml verbatim — the least privilege the
 # controller needs: watch Pods and Nodes, cordon Nodes and evict Pods to drain,
+# delete the Node of a powered-off Machine (NodePool nodeRetention: Delete),
 # reconcile Machines/NodePools and their status, emit Events. The wol-agent has
 # NO ClusterRole/binding: it never touches the k8s API.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -22,6 +23,7 @@ rules:
   resources:
   - nodes
   verbs:
+  - delete
   - get
   - list
   - patch
