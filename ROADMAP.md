@@ -239,7 +239,7 @@
 - [x] **always-on 전 구간** — drain 매 패스 재확인(걸리면 중단·uncordon·Ready), shutdown-agent DaemonSet nodeAffinity `onp.io/always-on NotIn ["true"]`, template/Machine 라벨로 `onp.io/always-on` 을 쓰지 못함(`ReservedLabel` Event).
 - [x] **Off 확정 조건** — Node Ready 의 `lastTransitionTime` 이 `shutdownStartTime` 이후일 때만 Off. 그 전부터 NotReady 면 shutdown timeout 후 `Failed`.
 - [x] **shutdown-agent 회차 멱등** — `sync.Once`(프로세스 수명) 대신 `shutdownStartTime` 회차당 한 번. 호스트 부팅 시각이 요청보다 뒤면 다시 끄지 않음(`PowerOffSkipped`).
-- [x] **cordon 후 대기 + API 확인** — 새로 cordon 한 패스는 판정 없이 한 폴링 대기, ShuttingDown 직전 노드 파드를 API 로 재확인.
+- [x] **cordon 후 대기 + API 확인** — 새로 cordon 한 패스는 판정 없이 한 폴링 대기, ShuttingDown 직전 노드 파드를 API 로 재확인. (대기는 실제로 지켜지지 않았다 — M5.13 에서 수정.)
 - [x] **설계 원칙** — CLAUDE.md 에 SRP/OCP 추가. 안전 판정 함수는 `internal/controller/guards.go` 로 모음.
 - **업그레이드**: Machine CRD 가 바뀌었으므로 `kubectl apply -f charts/onp/crds/` 후 `helm upgrade` (Helm 은 crds/ 를 업그레이드하지 않음).
 - [x] **검증** — 실클러스터 배포 (2026-10-06, CRD apply → `helm upgrade` 0.6.2→0.6.3). `desktop` Machine 의 nodeName 변경 dry-run 이 `nodeName is immutable` 로 거부됨, shutdown-agent DaemonSet 에 always-on 제외 affinity 반영, 세 컴포넌트 0.6.3 Running·에러 로그 없음. 각 수정은 단위 테스트로 커버(수정을 되돌리면 해당 테스트가 실패함을 확인). 전원 사이클로 하는 실하드웨어 확인은 하지 않음.
@@ -281,6 +281,14 @@
 - **하지 않은 것**: drain 도중 Machine 을 지우면 ONP cordon 이 남는다. finalizer 로 막을 수 있지만 컨트롤러가 없을 때 Machine 삭제가 막히는 비용이 있어 보류 — Machine 을 지우기 전에 Draining/ShuttingDown 이 아닌지 확인한다.
 - **업그레이드**: Machine CRD 가 바뀌었다(macAddress 패턴). `kubectl apply -f charts/onp/crds/` 후 `helm upgrade`.
 - [x] **검증** — 실클러스터 배포 (2026-10-06, CRD apply → `helm upgrade` 0.7.0→0.7.1). wol-agent 가 `--require-token` 으로 기동, EUI-64 MAC 으로 Machine 생성 dry-run 이 CRD 패턴에 거부, `onp_nodes_total` 이 `on-demand` 풀의 6개 상태를 0 포함해 노출, `desktop` Ready 유지·에러 없음. 각 수정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인).
+
+### M5.13 — cordon 후 대기 (차트 0.7.2)
+
+**왜**: drain 은 cordon 뒤 한 폴링(10초)을 기다린 다음 evict·빈 노드 판정을 해야 하는데(M5.9), 실제로는 기다리지 않았다. 2026-12-05 실클러스터 scale-down 에서 Machine 의 `drainStartTime` 과 `shutdownStartTime` 이 같은 초(06:03:06Z)로 찍혀 발견. 원인: Node watch 에 predicate 가 없어 cordon 패치 자체가 Machine 을 즉시 다시 재조정했고, 그 패스는 "이미 cordon 됨" 이라 대기를 건너뛰었다. 운영자가 미리 cordon 한 노드는 원래부터 대기가 없었다.
+
+- [x] **시각으로 대기** — `cordonSettleWait`: `drainStartTime` 부터 `drainPollInterval` 이 지나기 전에는 evict 도 빈 노드 판정도 하지 않는다. 이벤트 순서가 아니라 시각으로 지키므로 어떤 이벤트가 재조정을 앞당겨도, 미리 cordon 된 노드에도 적용된다.
+- **한계**: 기준이 cordon 시각이 아니라 `drainStartTime` 이라, cordon 패치가 10초 넘게 실패하다 늦게 성공하면 대기가 그만큼 줄어든다(완전히 막으려면 새 status 필드가 필요). `drain.timeoutSeconds` 가 10 미만이면 빈 노드도 대기 중 timeout 으로 `Failed` — 문서에 10초 이상 권장만 적고 CRD 최소값은 그대로.
+- **업그레이드**: CRD 무변. `helm upgrade` 만.
 
 ---
 

@@ -281,7 +281,7 @@ sequenceDiagram
     Ctrl->>Ctrl: minNodes / maxConcurrent / do-not-disrupt 체크
     Ctrl->>API: Machine.status.state = Draining
     Ctrl->>API: cordon Node
-    Ctrl->>Ctrl: 한 폴링 대기 (scheduler 가 cordon 을 반영하도록)
+    Ctrl->>Ctrl: drain 시작부터 한 폴링(10초) 대기 (scheduler 가 cordon 을 반영하도록, 미리 cordon 된 노드도)
     Ctrl->>API: Eviction API (PDB 존중)
 
     alt drain 완료
@@ -412,7 +412,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 - **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절.
 - **`maxConcurrent`**: 풀당 동시에 Draining 상태인 노드 수 제한 (기본 1).
 - **`onp.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 으로 `Failed` 가 된다.
-- **`drain.timeoutSeconds`**: 설정 가능. 기본 300s.
+- **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 10초 이상을 권장한다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하므로, 그보다 짧으면 빈 노드도 대기 중에 timeout 으로 `Failed` 가 된다.
 - **`drain.force`**: 기본 `false`. timeout 시 멈춤. `true` 는 NodePool 단위 명시적 opt-in.
 
 기본값은 모두 **보수적인 쪽**. "조용히 데이터를 잃는 기본값은 없다"가 일관된 원칙.
