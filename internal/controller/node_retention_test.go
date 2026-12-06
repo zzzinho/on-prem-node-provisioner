@@ -651,3 +651,75 @@ func TestPowerOffTimeStampedOnOffClearedOnReady(t *testing.T) {
 		t.Errorf("state %q powerOffTime %v, want Ready with powerOffTime cleared", got.Status.State, got.Status.PowerOffTime)
 	}
 }
+
+// conflictOnce fails the first Node delete with a Conflict, as the API server does
+// when the node controller updated the Node after ONP read it; later deletes go
+// through.
+func conflictOnce(f *reconcilerFixture) {
+	conflicted := false
+	f.r.Client = interceptor.NewClient(f.cl.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Node); ok && !conflicted {
+				conflicted = true
+				return apierrors.NewConflict(corev1.Resource("nodes"), obj.GetName(), errors.New("the object has been modified"))
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+}
+
+// TestReconcileOffRetriesDeleteAfterConflict: a delete that loses the race with
+// the node controller is not a failure. No NodeDeleteFailed, a short requeue
+// rather than waiting on another Node event, and the retry deletes the Node.
+func TestReconcileOffRetriesDeleteAfterConflict(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, offMachine(reasonPoweredOff, nil), retentionPool("edge", v1alpha1.NodeRetentionDelete), poweredOffNode())
+	conflictOnce(f)
+
+	res := f.reconcile(t)
+
+	if !f.nodeExists(t) {
+		t.Fatal("Node gone after a conflicting delete")
+	}
+	if hasEvent(f.events(t), reasonNodeDeleteFailed) {
+		t.Errorf("want no %s for a Conflict", reasonNodeDeleteFailed)
+	}
+	if res.RequeueAfter != nodeReleaseRetryInterval {
+		t.Errorf("RequeueAfter = %v, want %v so the delete is retried", res.RequeueAfter, nodeReleaseRetryInterval)
+	}
+
+	f.reconcile(t)
+
+	if f.nodeExists(t) {
+		t.Fatal("Node kept, want the retry to delete it")
+	}
+	if !hasEvent(f.events(t), reasonNodeDeleted) {
+		t.Errorf("no %s Event after the retry", reasonNodeDeleted)
+	}
+}
+
+// TestReconcileOffConflictStillWakes: a Conflict on the delete does not hold back
+// a wake requested in the same reconcile.
+func TestReconcileOffConflictStillWakes(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t,
+		offMachine(reasonPoweredOff, map[string]string{v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue}),
+		retentionPool("edge", v1alpha1.NodeRetentionDelete),
+		poweredOffNode(),
+	)
+	conflictOnce(f)
+
+	f.reconcile(t)
+
+	if f.provider.powerOnCalls != 1 {
+		t.Errorf("PowerOn calls = %d, want the wake to go ahead", f.provider.powerOnCalls)
+	}
+	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateBooting {
+		t.Errorf("state = %q, want Booting", got)
+	}
+	if hasEvent(f.events(t), reasonNodeDeleteFailed) {
+		t.Errorf("want no %s for a Conflict", reasonNodeDeleteFailed)
+	}
+}
