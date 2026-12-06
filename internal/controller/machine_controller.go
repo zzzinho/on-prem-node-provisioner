@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -415,16 +416,21 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// Record the wake latency once, on the transition: power-on -> Ready.
-	if m.Status.BootStartTime != nil {
-		metrics.ObserveScaleUpLatency(r.Clock.Since(m.Status.BootStartTime.Time))
-	}
-	m.Status.State = v1alpha1.MachineStateReady
-	m.Status.BootStartTime = nil
-	m.Status.PowerOffTime = nil
-	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionTrue, reasonReady, "backing Node is Ready")
-	if err := r.Status().Update(ctx, m); err != nil {
+	// The cordon is already lifted, so this write must not be lost to a stale
+	// cached Machine: a retry would no longer see ONP's cordon to report, and would
+	// count the wake latency again. The transition is committed on fresh state, and
+	// everything that reports it happens only once it is.
+	bootStart := m.Status.BootStartTime
+	committed, err := r.commitStatus(ctx, m, markReady)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Ready: %w", m.Name, err)
+	}
+	if !committed {
+		return ctrl.Result{}, nil
+	}
+	// Record the wake latency once, on the transition: power-on -> Ready.
+	if bootStart != nil {
+		metrics.ObserveScaleUpLatency(r.Clock.Since(bootStart.Time))
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonReady, "Node %q is Ready", m.Spec.NodeName)
 	if uncordoned {
@@ -441,6 +447,50 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// markReady writes the Ready transition into a Machine's status.
+func markReady(m *v1alpha1.Machine) {
+	m.Status.State = v1alpha1.MachineStateReady
+	m.Status.BootStartTime = nil
+	m.Status.PowerOffTime = nil
+	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionTrue, reasonReady, "backing Node is Ready")
+}
+
+// commitStatus applies transition to m's status and writes it. A write that
+// loses to a newer version of the Machine (Conflict, the cache was behind) is
+// retried on the version the API server holds, as long as that is still in the
+// state m was in: the transition was decided from that state. It reports whether
+// the transition was written; false means the Machine has moved on meanwhile and
+// its own watch event brings it back. On success m holds the written object.
+func (r *MachineReconciler) commitStatus(ctx context.Context, m *v1alpha1.Machine, transition func(*v1alpha1.Machine)) (bool, error) {
+	from := m.Status.State
+	attempt := m.DeepCopy()
+	moved := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if attempt == nil {
+			var fresh v1alpha1.Machine
+			if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), &fresh); err != nil {
+				return err
+			}
+			if fresh.Status.State != from {
+				moved = true
+				return nil
+			}
+			attempt = &fresh
+		}
+		transition(attempt)
+		if err := r.Status().Update(ctx, attempt); err != nil {
+			attempt = nil
+			return err
+		}
+		return nil
+	})
+	if err != nil || moved {
+		return false, err
+	}
+	*m = *attempt
+	return true, nil
 }
 
 // failBoot moves a Machine that cannot finish booting into Failed — terminal, an
@@ -488,10 +538,11 @@ func (r *MachineReconciler) resendPowerOn(ctx context.Context, m *v1alpha1.Machi
 	log.FromContext(ctx).V(1).Info("re-sent power-on while booting", "machine", m.Name)
 }
 
-// reconcileReady tidies a leftover wake-now annotation, starts a drain when the
-// drain-now annotation is set, and otherwise watches for external node loss. A
-// drain-now on a non-Ready Machine is ignored — only Ready -> Draining — so the
-// trigger cannot interrupt a boot or a power-off already in flight.
+// reconcileReady tidies a leftover wake-now annotation, watches for external node
+// loss, and starts a drain when the drain-now annotation is set on a Machine
+// whose Node is up. A drain-now on a non-Ready Machine is ignored — only Ready ->
+// Draining — so the trigger cannot interrupt a boot or a power-off already in
+// flight.
 func (r *MachineReconciler) reconcileReady(ctx context.Context, m *v1alpha1.Machine) (ctrl.Result, error) {
 	// Tidy a leftover one-shot wake trigger first, so a stale "true" cannot re-wake
 	// the node after it later powers off (e.g. once a drain below takes it down).
@@ -501,16 +552,14 @@ func (r *MachineReconciler) reconcileReady(ctx context.Context, m *v1alpha1.Mach
 		}
 	}
 
-	// drain-now is ONP's own scale-down. A node going NotReady under a pending
-	// drain is expected, so the external-loss check below is skipped when a drain
-	// is requested.
-	if drainRequested(m) {
-		return r.startDraining(ctx, m)
-	}
-
-	// No drain pending: a Ready Machine whose backing Node has gone NotReady was
-	// lost outside ONP (powered off by hand, crashed, partitioned). Fall back to
-	// Off after a grace window so scale-up can wake it again.
+	// A Ready Machine whose backing Node has gone NotReady was lost outside ONP
+	// (powered off by hand, crashed, partitioned): ONP has not touched it yet, as a
+	// drain only begins below. Fall back to Off after a grace window so scale-up can
+	// wake it again. This comes before drain-now: a drain of a node that is down
+	// already could never confirm its power-off and would end Failed. A drain-now
+	// pending through a brief blip starts once the Node is back; one still set when
+	// the Machine reaches Off is dropped there (reconcileOff), so the node is not
+	// drained the moment it returns.
 	ready, err := nodeIsReady(ctx, r.Client, m.Spec.NodeName)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("check node %q readiness: %w", m.Spec.NodeName, err)
@@ -518,17 +567,22 @@ func (r *MachineReconciler) reconcileReady(ctx context.Context, m *v1alpha1.Mach
 	if !ready {
 		return r.reconcileReadyNodeLost(ctx, m)
 	}
-	// A cordon marker left on a schedulable Node — someone uncordoned by hand after
-	// a Failed drain — would make a later operator cordon read as ONP's, and the
-	// next wake would lift it. Drop it while the Node is up and in service.
-	if err := r.dropStaleCordonMarker(ctx, m.Spec.NodeName); err != nil {
-		return ctrl.Result{}, err
-	}
 	if m.Status.NotReadySince != nil {
 		// The Node recovered within the grace window; drop the stale loss anchor.
 		if err := r.clearNotReadySince(ctx, m); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+
+	// drain-now is ONP's own scale-down (or an operator's), honored on a live node.
+	if drainRequested(m) {
+		return r.startDraining(ctx, m)
+	}
+	// A cordon marker left on a schedulable Node — someone uncordoned by hand after
+	// a Failed drain — would make a later operator cordon read as ONP's, and the
+	// next wake would lift it. Drop it while the Node is up and in service.
+	if err := r.dropStaleCordonMarker(ctx, m.Spec.NodeName); err != nil {
+		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
 }

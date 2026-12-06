@@ -40,7 +40,9 @@ const noFitRequeue = 60 * time.Second
 // readySettle is how long after reaching Ready a fitting Machine still counts as
 // a wake in flight. A just-woken node often cannot take its pod yet — the GPU
 // device plugin registers after the kubelet goes Ready — and without the window
-// the pod's next reconcile would wake another Machine for it.
+// the pod's next reconcile would wake another Machine for it. Scale-down waits
+// out the same window before judging the node empty (see settleRemaining), or it
+// would power the node off before that pod binds.
 //
 // ponytail: a fixed window. A pod blocked for longer by something fit does not
 // model wakes the next Machine after it; the fit-fidelity work (pod volumes, real
@@ -157,7 +159,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// Per-pool guards, computed once over the membership: a pool at its
 		// maxNodes cap cannot wake any member; a pool still inside its
 		// cooldown.scaleUp window cannot wake another member until it lifts.
-		maxed, err := r.poolAtCap(ctx, pool, machines.Items)
+		maxed, err := poolAtCap(ctx, r.Client, pool, machines.Items)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -182,7 +184,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			if !scheduler.Fit(&pod, node, onVolumeNode).Fits {
 				continue
 			}
-			if isWaking(m) || r.settling(m) {
+			if isWaking(m) || settleRemaining(m, r.Clock.Now()) > 0 {
 				wakeInFlight = true
 				continue
 			}
@@ -225,6 +227,17 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// still fits so a tiny pod does not wake a huge node. Order by (milliCPU
 		// asc, memory bytes asc, name asc) for a deterministic winner.
 		winner := smallestCandidate(candidates)
+		// The guards above read the cache, which may not yet show a wake another
+		// pod's reconcile made a moment ago; judge them again on fresh state before
+		// powering anything on.
+		hold, err := r.freshWakeHold(ctx, winner)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if hold > 0 {
+			logger.V(1).Info("fresh state holds the wake; waiting", "pod", req.NamespacedName, "machine", winner.machine.Name, "after", hold)
+			return ctrl.Result{RequeueAfter: hold}, nil
+		}
 		// Stamp the winning pool's cooldown anchor before waking, so a wake that
 		// then fails to patch the Machine has not silently skipped rate-limiting.
 		if err := r.stampScaleUp(ctx, winner.pool); err != nil {
@@ -270,6 +283,33 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// Warning to avoid an Event storm.
 	logger.V(1).Info("no fitting off machine for pod", "pod", req.NamespacedName)
 	return ctrl.Result{RequeueAfter: noFitRequeue}, nil
+}
+
+// freshWakeHold re-reads the candidate's pool and members through APIReader and
+// reports how long to wait before trying again when the fresh state forbids the
+// wake, or zero when it allows it: the candidate is no longer an Off Machine
+// waiting to be woken (another reconcile just woke it), the pool's
+// cooldown.scaleUp has started, or its maxNodes is filled. It is called only once
+// a candidate is chosen, so a reconcile that wakes nothing costs no API reads.
+func (r *ScaleUpReconciler) freshWakeHold(ctx context.Context, c wakeCandidate) (time.Duration, error) {
+	pool, members, err := freshPoolState(ctx, r.APIReader, c.pool)
+	if err != nil {
+		return 0, err
+	}
+	if self := memberNamed(members, c.machine.Name); self == nil || self.Status.State != v1alpha1.MachineStateOff || wakeRequested(self) {
+		return scaleUpRequeue, nil
+	}
+	if until := r.coolingUntil(pool); !until.IsZero() {
+		return max(until.Sub(r.Clock.Now()), minCooldownRequeue), nil
+	}
+	maxed, err := poolAtCap(ctx, r.APIReader, pool, members)
+	if err != nil {
+		return 0, err
+	}
+	if maxed {
+		return noFitRequeue, nil
+	}
+	return 0, nil
 }
 
 // wakeCandidate is a fitting Off Machine paired with the pool it belongs to, so
@@ -547,14 +587,14 @@ func poolMemberships(ctx context.Context, c client.Client, pools []v1alpha1.Node
 
 // poolAtCap reports whether waking another member of this pool would exceed its
 // maxNodes. A nil MaxNodes is unbounded. The count is the members that take a
-// slot (see countsAgainstCap).
-func (r *ScaleUpReconciler) poolAtCap(ctx context.Context, pool *v1alpha1.NodePool, members []v1alpha1.Machine) (bool, error) {
+// slot (see countsAgainstCap); reader serves the Nodes it checks.
+func poolAtCap(ctx context.Context, reader client.Reader, pool *v1alpha1.NodePool, members []v1alpha1.Machine) (bool, error) {
 	if pool.Spec.MaxNodes == nil {
 		return false, nil
 	}
 	var active int32
 	for i := range members {
-		counts, err := r.countsAgainstCap(ctx, &members[i])
+		counts, err := countsAgainstCap(ctx, reader, &members[i])
 		if err != nil {
 			return false, err
 		}
@@ -569,14 +609,14 @@ func (r *ScaleUpReconciler) poolAtCap(ctx context.Context, pool *v1alpha1.NodePo
 // (isActive), or it is Failed while its Node is still up — a drain that timed out
 // leaves the node uncordoned and serving, a power-off that never landed leaves it
 // running — so it is a powered-on node the cap must see.
-func (r *ScaleUpReconciler) countsAgainstCap(ctx context.Context, m *v1alpha1.Machine) (bool, error) {
+func countsAgainstCap(ctx context.Context, reader client.Reader, m *v1alpha1.Machine) (bool, error) {
 	if isActive(m) {
 		return true, nil
 	}
 	if m.Status.State != v1alpha1.MachineStateFailed {
 		return false, nil
 	}
-	return nodeIsReady(ctx, r.Client, m.Spec.NodeName)
+	return nodeIsReady(ctx, reader, m.Spec.NodeName)
 }
 
 // isActive reports whether a Machine counts against its pool's maxNodes cap: it
@@ -623,16 +663,6 @@ func cpuMilli(m *v1alpha1.Machine) *resource.Quantity {
 func memBytes(m *v1alpha1.Machine) *resource.Quantity {
 	q := m.Spec.Capacity[corev1.ResourceMemory]
 	return &q
-}
-
-// settling reports whether a Machine reached Ready within readySettle — woken,
-// most likely for this very pod, and not yet able to take it.
-func (r *ScaleUpReconciler) settling(m *v1alpha1.Machine) bool {
-	if m.Status.State != v1alpha1.MachineStateReady {
-		return false
-	}
-	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
-	return c != nil && c.Status == metav1.ConditionTrue && r.Clock.Since(c.LastTransitionTime.Time) < readySettle
 }
 
 // isWaking reports whether a Machine already has a wake in progress that will
