@@ -302,7 +302,8 @@
 - **한계**: 새 메트릭 없음(Event 로만). Node Lease 로 꺼짐을 한 번 더 확인하지 않음(ShuttingDown 의 NotReady 전이만 믿음). 지연 삭제 같은 enum 값 없음. 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않음. 운영자 소유 라벨은 Node 와 함께 사라지므로 `Machine.spec.labels`·template 에 선언해야 함(ONP 는 Ready 때 다른 값도 덮어쓴다).
 - **업그레이드**: Machine·NodePool CRD 가 바뀌었다. `kubectl apply -f charts/onp/crds/` 후 `helm upgrade`. 기존 풀은 `Retain` 기본이라 동작이 바뀌지 않는다. 켜려면 해당 NodePool 에 `nodeRetention: Delete`. 업그레이드 전에 이미 Off 였던 Machine 은 `powerOffTime` 이 없어 그 Node 를 지우지 않는다 — 다음 ONP power-off 부터 적용.
 - [x] **검증 (2026-12-05, microk8s desktop, 0.8.0)** — Delete 풀 두 사이클. Off 확정 0~1초 뒤 `NodeDeleted`, DS 파드 43~48초 뒤 소멸. Node 가 없는 상태에서 스냅샷 라벨(GFD `gpu.product`·`gpu.machine`)과 `nvidia.com/gpu: 1` 로 깨우기 → 31초 뒤 재등록·Ready → 60초 뒤 GPU 바인딩. Machine.spec.labels 의 `gpu.deploy.driver=pre-installed` 가 Ready 와 같은 초에 붙고 gpu-operator 뒤에도 유지(Ready 후 약 4분 관찰). 두 Off 모두 첫 삭제가 Conflict → 0.8.1 에서 경고 제거.
-- [ ] **검증 (남음)** — 0.8.1 에서 Off 때 `NodeDeleteFailed` 없이 `NodeDeleted`, NodeLost 에서 Node 보존, 운영자 cordon Node 보존 + `NodeRetained`, 손으로 켠 호스트 보존(`kubeletSeenSince`), Retain 풀 동작 불변.
+- [x] **검증 (2026-12-06, microk8s desktop, 0.8.1)** — `helm upgrade` 만으로 배포(revision 25, CRD·RBAC 무변). Delete 풀 한 사이클: 05:33:38Z 테스트 파드로 wake → 05:34:11Z Node 재등록·Ready → 05:44:44Z Draining → 05:45:34Z Off → 05:45:35Z `NodeDeleted`. 검증 구간 Event 에 `NodeDeleteFailed` 0건, Node 삭제 약 47초 뒤 DaemonSet 파드 소멸. `status.lastNode.time` 이 05:45:34 → 05:45:35 로 두 번 기록된 것이 관측됐다(0.8.1 은 Conflict 를 로그·Event 로 남기지 않아 어느 경로였는지 직접 증거는 없음). 같은 날 04:30Z 무렵 운영 판단으로 Machine `desktop` 의 `spec.labels` 에서 `nvidia.com/gpu.deploy.driver` 선언을 뺐다. gpu-operator 가 이 라벨을 `true` 로 붙여도 driver DaemonSet 은 생기지 않았고 GPU 는 정상이었다(이 사이클의 GPU 파드에서 `nvidia-smi` 성공).
+- [ ] **검증 (남음)** — NodeLost 에서 Node 보존, 운영자 cordon Node 보존 + `NodeRetained`, 손으로 켠 호스트 보존(`kubeletSeenSince`), Retain 풀 동작 불변, Node 없는 상태에서 수동 `wake-now`.
 
 ---
 
