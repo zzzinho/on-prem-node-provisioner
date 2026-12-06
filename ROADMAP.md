@@ -305,6 +305,21 @@
 - [x] **검증 (2026-12-06, microk8s desktop, 0.8.1)** — `helm upgrade` 만으로 배포(revision 25, CRD·RBAC 무변). Delete 풀 한 사이클: 05:33:38Z 테스트 파드로 wake → 05:34:11Z Node 재등록·Ready → 05:44:44Z Draining → 05:45:34Z Off → 05:45:35Z `NodeDeleted`. 검증 구간 Event 에 `NodeDeleteFailed` 0건, Node 삭제 약 47초 뒤 DaemonSet 파드 소멸. `status.lastNode.time` 이 05:45:34 → 05:45:35 로 두 번 기록된 것이 관측됐다(0.8.1 은 Conflict 를 로그·Event 로 남기지 않아 어느 경로였는지 직접 증거는 없음). 같은 날 04:30Z 무렵 운영 판단으로 Machine `desktop` 의 `spec.labels` 에서 `nvidia.com/gpu.deploy.driver` 선언을 뺐다. gpu-operator 가 이 라벨을 `true` 로 붙여도 driver DaemonSet 은 생기지 않았고 GPU 는 정상이었다(이 사이클의 GPU 파드에서 `nvidia-smi` 성공).
 - [ ] **검증 (남음)** — NodeLost 에서 Node 보존, 운영자 cordon Node 보존 + `NodeRetained`, 손으로 켠 호스트 보존(`kubeletSeenSince`), Retain 풀 동작 불변, Node 없는 상태에서 수동 `wake-now`.
 
+### M5.15 — NotReady 노드와 scale-down·가드 신선도 (차트 0.8.2)
+
+**왜**: 0.8.1 이후 코드 전수 점검(2026-12-06)에서 찾은 것 가운데 테스트로 재현된 것. 바깥에서 꺼진 빈 노드를 scale-down 이 drain 해 `Failed` 로 굳히고, minNodes 하한이 그런 노드를 켜진 노드로 셌다. scale-up 가드는 scale-down(M5.9)과 달리 아직 캐시로 판정했다.
+
+- [x] **NotReady 노드는 노드 손실 경로로** — scale-down 은 Node 가 NotReady 인 Ready Machine 의 빈 노드 타이머를 멈추고 drain-now 를 달지 않는다(트리거 직전 API 로 다시 확인). Node 의 Ready 전환이 scale-down 을 다시 깨운다. `reconcileReady` 는 노드 손실 판정을 drain-now 보다 먼저 한다: 이미 꺼진 노드를 drain 하면 power-off 를 확인할 수 없어 shutdown timeout 뒤 `Failed` 였다. grace 안에 Node 가 돌아오면 남은 drain-now 로 drain 이 시작되고, `Off` 까지 가면 drain-now 는 지워진다(다시 켜졌을 때 곧바로 drain 되지 않음). 이 순서는 M5.0(A2)에서 "drain 이 요청된 노드의 NotReady 는 예상된 것" 으로 정했지만, Ready 상태에서는 drain 이 아직 시작 전이라 ONP 때문에 NotReady 가 될 일이 없다.
+- [x] **minNodes 하한은 Node 까지 Ready 인 멤버만** — `keepsPoolFloor`. 멤버의 Node 는 풀·멤버처럼 API 에서 읽는다(`membersWithReadyNode`).
+- [x] **scale-up 가드를 최신 상태로** — 후보를 고른 뒤 그 풀·멤버를 API 로 다시 읽어 maxNodes·cooldown.scaleUp 를 재판정한다(`freshWakeHold`, scale-down 의 `freshPoolState` 공유). 후보가 있을 때만 읽는다.
+- [x] **Ready 전환 쓰기 충돌** — `promoteToReady` 의 status 쓰기가 Conflict 면 API 의 최신 Machine 으로 다시 쓴다(`commitStatus`). scale-up latency 는 한 번만 관측, `Uncordoned` Event 도 잃지 않는다.
+- [x] **깨운 노드의 정착 시간** — scale-down 도 Ready 후 `readySettle`(2분) 동안은 빈 노드 타이머를 시작하지 않는다. scale-up 과 같은 상수·기준(Ready condition 의 `lastTransitionTime`, `settleRemaining`).
+- [x] **문서** — README·`docs/e2e`: `nodeRetention: Delete` 풀이면 `onp.io/managed` 를 template/Machine 라벨에도 적을 것(Node 와 함께 지워져 shutdown-agent 가 안 뜨면 다음 scale-down 이 `Failed`).
+- **동작 변화**: 깨운 노드의 자동 scale-down 이 Ready 뒤 최대 2분 늦어진다. NotReady 노드에 단 수동 drain-now 는 drain 대신 노드 손실 경로를 탄다.
+- **하지 않은 것**: power-on 이 계속 실패하는 Off Machine 이 maxNodes 자리를 차지하는 것(트레이드오프, 결정 대기). kubelet graceful shutdown 의 heartbeat 와 `kubeletSeenSince`, Off 확정의 시계 차이(실측 전).
+- **업그레이드**: CRD·RBAC 무변. `helm upgrade` 만.
+- [ ] **검증** — 실클러스터 배포와 확인(전원 사이클로 wake→Ready 2분 뒤 scale-down 타이머 시작, 바깥에서 끈 빈 노드가 `NodeLost` 로 `Off`).
+
 ---
 
 ## Phase 2 — 운영성

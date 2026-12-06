@@ -24,6 +24,9 @@ Pending 파드의 spec 을 보고 적합한 on-prem 물리 노드를 Wake-on-LAN
 # 1) 노드 라벨링 — 각 컴포넌트가 갈 곳을 정한다
 kubectl label node <always-on-node> onp.io/always-on=true   # 컨트롤러 + wol-agent (항상 켜진 노드)
 kubectl label node <wakeable-node>  onp.io/managed=true      # shutdown-agent (ONP 가 켜고 끄는 노드)
+#    nodeRetention: Delete 풀이면 Node 에 단 라벨은 Node 와 함께 지워진다. onp.io/managed 는
+#    NodePool template.labels (또는 Machine spec.labels) 에도 적어 둘 것 — 없으면 다시 깨운
+#    노드에 shutdown-agent 가 뜨지 않아 다음 scale-down 이 shutdown timeout 으로 Failed 가 된다.
 
 # 2) 설치 (차트 기본 이미지 경로는 ghcr.io/zzzinho/<component>. 아직 prebuilt 이미지를
 #    배포하지 않으므로, 클러스터가 pull 할 수 있는 레지스트리로 직접 빌드·푸시한 뒤
@@ -97,10 +100,10 @@ ONP 의 기본값은 **"조용히 데이터를 잃지 않는다"** 입니다 —
 
 | Knob | 위치 | 동작 |
 |---|---|---|
-| `minNodes` | NodePool | 풀이 이 아래로 내려가는 scale-down 을 거절 (켜진 노드 하한). |
+| `minNodes` | NodePool | 풀이 이 아래로 내려가는 scale-down 을 거절 (켜진 노드 하한). Node 가 NotReady 인 Machine 은 켜진 노드로 세지 않는다. |
 | `maxNodes` | NodePool | 이 위로 올라가는 scale-up 을 거절. |
 | `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 중인 노드 수 상한 (기본 1 = 직렬). |
-| `disruption.consolidateAfter` | NodePool | 빈 채로 이만큼 유지돼야 끔. **미설정 시 자동 scale-down off.** |
+| `disruption.consolidateAfter` | NodePool | 빈 채로 이만큼 유지돼야 끔. **미설정 시 자동 scale-down off.** 타이머는 Node 가 Ready 이고, Machine 이 Ready 가 된 지 2분이 지난 뒤에야 시작한다(깨운 이유가 된 파드가 붙을 시간). Node 가 NotReady 인 노드는 drain 하지 않고 노드 손실 경로(1분 grace 뒤 `Off`)로 보낸다. |
 | `cooldown.scaleUp` / `scaleDown` | NodePool | wake / power-off 결정 사이 최소 간격. |
 | `drain.timeoutSeconds` | NodePool | drain 이 못 끝내면 멈춤 + uncordon + `Failed` (force 아님). **10초 이상 권장** — cordon 뒤 10초 대기 중에 timeout 이 나면 빈 노드도 `Failed`. |
 | `drain.force` | NodePool | `true` 면 do-not-disrupt 파드도 evict (단, PDB 는 여전히 존중). 기본 `false`. |

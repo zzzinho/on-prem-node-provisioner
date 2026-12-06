@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -116,8 +117,9 @@ func nothingKeepsNodeOn(ctx context.Context, reader client.Reader, nodeName stri
 }
 
 // nodeIsReady reports whether the named Node's Ready condition is True. A missing
-// Node is not Ready.
-func nodeIsReady(ctx context.Context, c client.Client, nodeName string) (bool, error) {
+// Node is not Ready. Callers pass the cache, or an uncached reader when the answer
+// gates a power action.
+func nodeIsReady(ctx context.Context, c client.Reader, nodeName string) (bool, error) {
 	if nodeName == "" {
 		return false, nil
 	}
@@ -129,6 +131,60 @@ func nodeIsReady(ctx context.Context, c client.Client, nodeName string) (bool, e
 		return false, err
 	}
 	return isNodeReady(&node), nil
+}
+
+// freshPoolState re-reads the pool and its members (the Machines matching its
+// machineSelector) through reader, the inputs every pool guard counts
+// over. The selector comes from the pool as given; status — the cooldown anchor —
+// and membership come fresh. Scale-down and scale-up both judge their pool guards
+// on it right before acting, since the cache may not yet show a write made a
+// moment earlier.
+func freshPoolState(ctx context.Context, reader client.Reader, pool *v1alpha1.NodePool) (*v1alpha1.NodePool, []v1alpha1.Machine, error) {
+	var fresh v1alpha1.NodePool
+	if err := reader.Get(ctx, types.NamespacedName{Name: pool.Name}, &fresh); err != nil {
+		return nil, nil, fmt.Errorf("get nodepool %q: %w", pool.Name, err)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(&fresh.Spec.MachineSelector)
+	if err != nil {
+		return nil, nil, fmt.Errorf("convert machineSelector for nodepool %q: %w", fresh.Name, err)
+	}
+	var machines v1alpha1.MachineList
+	if err := reader.List(ctx, &machines, client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, nil, fmt.Errorf("list machines for pool %q: %w", fresh.Name, err)
+	}
+	return &fresh, machines.Items, nil
+}
+
+// membersWithReadyNode returns the names of the members whose Node is Ready,
+// read through reader. A Ready Machine whose Node is not — a host that went down
+// outside ONP, on its way to Off through the node-loss grace — is not a powered-on
+// node for any pool guard.
+func membersWithReadyNode(ctx context.Context, reader client.Reader, members []v1alpha1.Machine) (map[string]bool, error) {
+	ready := make(map[string]bool, len(members))
+	for i := range members {
+		ok, err := nodeIsReady(ctx, reader, members[i].Spec.NodeName)
+		if err != nil {
+			return nil, fmt.Errorf("check node %q readiness: %w", members[i].Spec.NodeName, err)
+		}
+		ready[members[i].Name] = ok
+	}
+	return ready, nil
+}
+
+// settleRemaining reports how much of readySettle is left for a Machine that
+// reached Ready a moment ago, counted from its Ready condition's transition; zero
+// or less means it has settled (or is not Ready). Within the window the node is
+// most likely still taking the pod it was woken for: scale-up counts it as a wake
+// in flight, and scale-down does not judge it empty.
+func settleRemaining(m *v1alpha1.Machine, now time.Time) time.Duration {
+	if m.Status.State != v1alpha1.MachineStateReady {
+		return 0
+	}
+	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
+	if c == nil || c.Status != metav1.ConditionTrue {
+		return 0
+	}
+	return readySettle - now.Sub(c.LastTransitionTime.Time)
 }
 
 // isNodeReady reports whether the Node's Ready condition is True.

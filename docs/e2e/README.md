@@ -21,7 +21,9 @@ kubectl label node worker-1 onp.io/managed=true   --overwrite   # shutdown-agent
 kubectl label node worker-1 onp.io/pool=demo      --overwrite   # 풀 파드 스케줄(운영자 책임)
 ```
 
-> `onp.io/pool` 라벨이 없으면 ONP 가 노드를 깨워도 `nodeSelector: onp.io/pool=demo` 파드가 스케줄되지 않는다. ONP 의 fit 시뮬레이션은 `NodePool.template.labels` 로 판정할 뿐 노드 라벨링은 하지 않는다(노드 셋업은 Non-Goal).
+> `nodeRetention: Delete` 풀로 검증한다면 Node 에 손으로 단 라벨(`onp.io/managed`, `onp.io/pool`)은 ONP 가 노드를 끌 때 Node 와 함께 지워진다. 두 라벨을 NodePool `template.labels`(또는 Machine `spec.labels`)에도 적어 두면 ONP 가 다시 깨운 노드가 Ready 가 될 때 붙인다. `onp.io/managed` 가 빠지면 shutdown-agent 가 뜨지 않아 다음 scale-down 이 shutdown timeout 으로 `Failed` 가 된다.
+
+> `onp.io/pool` 라벨이 없으면 ONP 가 노드를 깨워도 `nodeSelector: onp.io/pool=demo` 파드가 스케줄되지 않는다. ONP 의 fit 시뮬레이션은 `NodePool.template.labels` 로 판정하고, 깨운 노드가 Ready 가 될 때 같은 라벨을 Node 에 붙인다(0.6.0). 그 전까지 라벨이 없는 기존 Node 는 운영자가 붙인다.
 
 ### ONP 배포 + CRD
 

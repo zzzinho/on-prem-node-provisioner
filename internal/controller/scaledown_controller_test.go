@@ -88,8 +88,13 @@ func newScaleDownReconciler(t *testing.T, rec record.EventRecorder, clk *clockte
 
 // sdFakeClient builds a fake client with the indexes and status subresources the
 // scale-down path relies on.
+//
+// A Ready Machine runs on a Ready Node, so every Machine whose Node the test does
+// not supply gets a Ready one: scale-down leaves a Machine on a NotReady (or
+// missing) Node to the node-loss path. A test about the Node supplies its own.
 func sdFakeClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
+	objs = withReadyNodes(objs)
 	return fake.NewClientBuilder().
 		WithScheme(newScheme(t)).
 		WithStatusSubresource(&v1alpha1.Machine{}, &v1alpha1.NodePool{}).
@@ -109,6 +114,27 @@ func sdFakeClient(t *testing.T, objs ...client.Object) client.Client {
 		}).
 		WithObjects(objs...).
 		Build()
+}
+
+// withReadyNodes appends a Ready Node for every Machine in objs whose Node is not
+// among them.
+func withReadyNodes(objs []client.Object) []client.Object {
+	nodes := map[string]bool{}
+	for _, o := range objs {
+		if n, ok := o.(*corev1.Node); ok {
+			nodes[n.Name] = true
+		}
+	}
+	out := append([]client.Object(nil), objs...)
+	for _, o := range objs {
+		m, ok := o.(*v1alpha1.Machine)
+		if !ok || m.Spec.NodeName == "" || nodes[m.Spec.NodeName] {
+			continue
+		}
+		nodes[m.Spec.NodeName] = true
+		out = append(out, readyNode(m.Spec.NodeName))
+	}
+	return out
 }
 
 // reconcileSD reconciles the named Machine once.

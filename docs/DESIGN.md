@@ -256,7 +256,8 @@ sequenceDiagram
     Sched->>API: Pod Pending / Unschedulable
     API-->>Ctrl: watch event
     Ctrl->>Ctrl: fit-check (off Machines 중 후보 선정)
-    Ctrl->>Ctrl: minNodes / maxNodes / cooldown 체크
+    Ctrl->>Ctrl: maxNodes / cooldown 체크
+    Ctrl->>API: 후보의 풀·멤버 재확인 후 maxNodes / cooldown 재판정 (캐시 우회)
     Ctrl->>API: Machine.status.state = Booting
     Ctrl->>WoL: HTTP WakeRequest(mac, broadcastAddr)
     WoL->>OS: magic packet (L2 broadcast)
@@ -281,9 +282,11 @@ sequenceDiagram
     participant Shut as onp-shutdown-agent
     participant OS as Node OS
 
+    Ctrl->>Ctrl: Node Ready 이고 Ready 후 2분(readySettle) 지남 확인
     Ctrl->>Ctrl: empty Node 감지 (DaemonSet/static pod 제외)
     Ctrl->>Ctrl: consolidateAfter 경과 확인
-    Ctrl->>Ctrl: minNodes / maxConcurrent / do-not-disrupt 체크
+    Ctrl->>API: 풀·멤버·Node 재확인 (캐시 우회)
+    Ctrl->>Ctrl: minNodes(Node Ready 인 멤버만) / maxConcurrent / do-not-disrupt 체크
     Ctrl->>API: Machine.status.state = Draining
     Ctrl->>API: cordon Node
     Ctrl->>Ctrl: drain 시작부터 한 폴링(10초) 대기 (scheduler 가 cordon 을 반영하도록, 미리 cordon 된 노드도)
@@ -421,7 +424,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 스케일 다운은 데이터 손실 위험이 가장 큰 동작이다. 모든 안전장치는 한 자리에 모아둔다:
 
 - **PDB 존중**: Eviction API 를 사용 — `kubectl drain` 과 동일한 동작.
-- **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절.
+- **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절. 하한은 Node 까지 Ready 인 `Ready` Machine 만 세고, 캐시를 거치지 않고 API 에서 읽는다(0.8.2) — Node 가 NotReady 인 멤버는 노드 손실 경로로 곧 `Off` 가 될 노드다.
 - **`maxConcurrent`**: 풀당 동시에 Draining 상태인 노드 수 제한 (기본 1).
 - **`onp.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 으로 `Failed` 가 된다.
 - **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 10초 이상을 권장한다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하므로, 그보다 짧으면 빈 노드도 대기 중에 timeout 으로 `Failed` 가 된다.
@@ -439,13 +442,13 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 | 컨트롤러 재시작 | reconcile 재개 — `Machine.status` 가 source of truth | CRD-driven 상태 머신의 이점 |
 | onp-wol-agent 도달 불가 | Wake HTTP 요청 실패 → backoff retry → 일정 횟수 후 Machine Event | 컨트롤러는 Booting 상태로 옮기지 않고 Off 유지 |
 | onp-shutdown-agent 도달 불가 / 노드가 안 꺼짐 | shutdown timeout(`--shutdown-timeout`, 기본 5분) 초과 시 `Failed` + Event(`onp_drain_failure_total{reason="shutdown_timeout"}`) | Phase 2: provider.PowerOff hard-cut fallback |
-| Ready 노드가 외부 요인으로 NotReady | grace(`--node-loss-grace-period`, 기본 1분) 후 `Off` + Event | scale-up 이 pending 파드로 자연 복구. flap 방지용 grace |
+| Ready 노드가 외부 요인으로 NotReady | grace(`--node-loss-grace-period`, 기본 1분) 후 `Off` + Event. scale-down 은 이 노드를 drain 대상으로 고르지 않고(빈 노드 타이머 해제), 수동 `drain-now` 가 있어도 drain 보다 이 경로가 먼저다. grace 안에 Node 가 돌아오면 남은 `drain-now` 로 drain 이 시작되고, `Off` 까지 가면 `drain-now` 는 지워진다(0.8.2) | scale-up 이 pending 파드로 자연 복구. flap 방지용 grace. 이미 꺼진 노드를 drain 하면 power-off 를 확인할 수 없어 shutdown timeout 후 `Failed` 로 굳는다 |
 | power-off 요청 전부터 NotReady (네트워크 단절 등) | `Off` 로 확정하지 않음 — NotReady 전이가 `shutdownStartTime` 이후여야 꺼진 증거. shutdown timeout 후 `Failed` | 켜진 채 단절된 노드를 "꺼짐" 으로 기록하지 않기 위함 |
 | ShuttingDown 중 노드가 다시 부팅 | shutdown-agent 가 다시 끄지 않음(`PowerOffSkipped` Event) → shutdown timeout 후 `Failed` | 호스트 부팅 시각(`/proc/stat` btime)이 요청보다 뒤인지로 판정 |
 | 같은 Node 를 가리키는 Machine 둘 이상 | 모든 전원 동작 정지 + `DuplicateNode` Event, 1분마다 재확인 | `spec.nodeName` 은 불변이라 생성 시점의 중복만 가능 |
 | 풀 template 을 API 가 거절 (잘못된 라벨 값 등) | `TemplateRejected` 로 `Failed` + Event (wake-now 제거) | taint 는 key+effect 로 병합하므로 값 변경은 거절되지 않음 |
 | 노드는 켜져 있는데 Machine 은 `Off` | 전원 명령 없이 `Ready` 로 편입 + `Adopted` Event | NodeLost 뒤 복구, 수동 power-on, 이미 켜진 노드 위에 Machine 생성 |
-| 깨운 노드가 Ready 인데 파드가 아직 못 뜸 | Ready 후 2분 동안은 같은 파드를 위해 다른 Machine 을 깨우지 않음 | GPU device plugin 등록 지연 등. 고정 창이라 그보다 오래 막히는 원인은 fit 정확도 작업 대상 |
+| 깨운 노드가 Ready 인데 파드가 아직 못 뜸 | Ready 후 2분(readySettle) 동안은 같은 파드를 위해 다른 Machine 을 깨우지 않고, scale-down 도 그 노드를 빈 노드로 판정하지 않음(0.8.2) | GPU device plugin 등록 지연 등. 두 컨트롤러가 같은 상수·같은 기준(Ready condition 의 `lastTransitionTime`)을 쓴다. 고정 창이라 그보다 오래 막히는 원인은 fit 정확도 작업 대상 |
 | drain 중 노드에 always-on 라벨 | drain 중단, ONP cordon 해제, `Ready` 로 복귀 + `DrainRefused` Event | shutdown-agent 도 always-on 노드에는 배치되지 않음 |
 
 원칙은 일관된다: **모호한 성공은 만들지 않는다**. 의심스러우면 `Failed` 로 옮기고 사람을 부른다.

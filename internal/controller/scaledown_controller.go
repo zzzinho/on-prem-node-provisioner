@@ -152,6 +152,17 @@ func (r *ScaleDownReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 	if alwaysOn {
 		return ctrl.Result{}, r.clearEmptySince(ctx, &m)
 	}
+	// A Ready Machine whose Node is NotReady went down outside ONP; the node-loss
+	// path, not a drain, takes it to Off — a drain's power-off could never be
+	// confirmed on a node that was down already, and would end Failed. Drop the
+	// timer; the Node coming back starts it afresh (nodeReadinessChanged).
+	ready, err := nodeIsReady(ctx, r.Client, m.Spec.NodeName)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("check node %q readiness: %w", m.Spec.NodeName, err)
+	}
+	if !ready {
+		return ctrl.Result{}, r.clearEmptySince(ctx, &m)
+	}
 
 	// A Machine matching more than one pool has ambiguous disruption policy — whose
 	// consolidateAfter, whose minNodes/maxConcurrent? Rather than act on a guessed
@@ -178,6 +189,16 @@ func (r *ScaleDownReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 		// unset: automatic scale-down is off for this Machine. Clear any stale
 		// anchor so it does not fire if the policy is enabled again later.
 		return ctrl.Result{}, r.clearEmptySince(ctx, &m)
+	}
+
+	// A node that reached Ready a moment ago may still be taking the pod it was
+	// woken for, so it is not judged empty until readySettle — the window scale-up
+	// counts it as a wake in flight — has passed.
+	if wait := settleRemaining(&m, r.Clock.Now()); wait > 0 {
+		if err := r.clearEmptySince(ctx, &m); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
 	empty, err := r.nodeEmpty(ctx, m.Spec.NodeName)
@@ -222,13 +243,22 @@ func (r *ScaleDownReconciler) triggerScaleDown(ctx context.Context, m *v1alpha1.
 
 	// The guards below decide whether a node may power off, so they run on fresh
 	// state rather than the cache the rest of this reconcile used.
-	pool, members, err := r.freshPoolState(ctx, pool)
+	pool, members, err := freshPoolState(ctx, r.APIReader, pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if self := memberNamed(members, m.Name); self == nil || self.Status.State != v1alpha1.MachineStateReady || drainRequested(self) {
 		// The cache was behind: this Machine already left Ready, left the pool, or was
 		// already asked to drain. Its own watch event will bring it back if needed.
+		return ctrl.Result{}, nil
+	}
+	readyNodes, err := membersWithReadyNode(ctx, r.APIReader, members)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !readyNodes[m.Name] {
+		// The cache was behind: this Machine's Node has gone NotReady, which the
+		// node-loss path handles. The Node's readiness flip brings it back.
 		return ctrl.Result{}, nil
 	}
 
@@ -243,11 +273,12 @@ func (r *ScaleDownReconciler) triggerScaleDown(ctx context.Context, m *v1alpha1.
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
-	keptOn, scalingDown := poolScaleDownCounts(members)
+	keptOn, scalingDown := poolScaleDownCounts(members, readyNodes)
 
 	// minNodes floor: never drain a node that would drop the pool's kept-on count
-	// below its floor. keptOn includes this Machine (Ready, not yet draining), so
-	// draining it leaves keptOn-1; refuse when that would breach minNodes.
+	// below its floor. keptOn includes this Machine (Ready on a Ready Node, not yet
+	// draining), so draining it leaves keptOn-1; refuse when that would breach
+	// minNodes.
 	if keptOn <= pool.Spec.MinNodes {
 		r.announceHold(m, corev1.EventTypeNormal, reasonScaleDownBlocked,
 			fmt.Sprintf("not draining node %q: pool %q at its minNodes floor (%d kept on, min %d)",
@@ -390,26 +421,6 @@ func consolidateAfter(pool *v1alpha1.NodePool) (time.Duration, bool) {
 	return ca.Duration, true
 }
 
-// freshPoolState re-reads the pool and its members (the Machines matching its
-// machineSelector) through APIReader, the inputs every scale-down guard counts
-// over. The selector comes from the pool as given; status — the cooldown anchor —
-// and membership come fresh.
-func (r *ScaleDownReconciler) freshPoolState(ctx context.Context, pool *v1alpha1.NodePool) (*v1alpha1.NodePool, []v1alpha1.Machine, error) {
-	var fresh v1alpha1.NodePool
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: pool.Name}, &fresh); err != nil {
-		return nil, nil, fmt.Errorf("get nodepool %q: %w", pool.Name, err)
-	}
-	selector, err := metav1.LabelSelectorAsSelector(&fresh.Spec.MachineSelector)
-	if err != nil {
-		return nil, nil, fmt.Errorf("convert machineSelector for nodepool %q: %w", fresh.Name, err)
-	}
-	var machines v1alpha1.MachineList
-	if err := r.APIReader.List(ctx, &machines, client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return nil, nil, fmt.Errorf("list machines for pool %q: %w", fresh.Name, err)
-	}
-	return &fresh, machines.Items, nil
-}
-
 // memberNamed returns the member with the given name, or nil.
 func memberNamed(members []v1alpha1.Machine, name string) *v1alpha1.Machine {
 	for i := range members {
@@ -422,23 +433,31 @@ func memberNamed(members []v1alpha1.Machine, name string) *v1alpha1.Machine {
 
 // poolScaleDownCounts splits a pool's members into those kept powered on and
 // those already scaling down. keptOn anchors the minNodes floor; scalingDown
-// anchors the maxConcurrent cap. Only a Ready member keeps the floor: a Booting
-// one (or an Off one asked to wake) may never come up — a lost WoL packet, a
-// boot that times out — and counting it would let the floor's last Ready node
-// drain on a promise. A member already on its way down is counted in scalingDown
-// only, so it neither props up the floor nor is double-counted.
-func poolScaleDownCounts(members []v1alpha1.Machine) (keptOn, scalingDown int32) {
+// anchors the maxConcurrent cap. A member already on its way down is counted in
+// scalingDown only, so it neither props up the floor nor is double-counted; the
+// rest count toward keptOn as keepsPoolFloor says. readyNodes names the members
+// whose Node is Ready (membersWithReadyNode).
+func poolScaleDownCounts(members []v1alpha1.Machine, readyNodes map[string]bool) (keptOn, scalingDown int32) {
 	for i := range members {
 		m := &members[i]
 		if isScalingDown(m) {
 			scalingDown++
 			continue
 		}
-		if m.Status.State == v1alpha1.MachineStateReady {
+		if keepsPoolFloor(m, readyNodes[m.Name]) {
 			keptOn++
 		}
 	}
 	return keptOn, scalingDown
+}
+
+// keepsPoolFloor reports whether a member counts toward its pool's minNodes floor:
+// it is Ready and its Node is Ready too. A Booting one (or an Off one asked to
+// wake) may never come up — a lost WoL packet, a boot that times out — and a
+// Ready one whose Node is NotReady has gone down outside ONP and is on its way to
+// Off; counting either would let the floor's last live node drain on a promise.
+func keepsPoolFloor(m *v1alpha1.Machine, nodeReady bool) bool {
+	return m.Status.State == v1alpha1.MachineStateReady && nodeReady
 }
 
 // isScalingDown reports whether a Machine is already on its way down: draining,
@@ -505,11 +524,12 @@ func (r *ScaleDownReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.membersOfPool),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		).
-		// The Node exemptions gate the empty timer; lifting one must start it.
+		// The Node exemptions and the Node's readiness gate the empty timer; lifting
+		// an exemption or the Node coming back must start it.
 		Watches(
 			&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.machinesForNode),
-			builder.WithPredicates(nodeExemptionChanged()),
+			builder.WithPredicates(predicate.Or(nodeExemptionChanged(), nodeReadinessChanged())),
 		).
 		Named("scaledown").
 		Complete(r)
@@ -591,6 +611,22 @@ func podEmptinessPredicate() predicate.Predicate {
 				return keepsNodeOn(newPod)
 			}
 			return keepsNodeOn(oldPod) != keepsNodeOn(newPod)
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// nodeReadinessChanged admits the Node updates that flip its Ready condition. A
+// NotReady Node keeps its Machine out of scale-down, so the Node coming back must
+// start the empty timer again; heartbeats alone do not wake the queue.
+func nodeReadinessChanged() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		DeleteFunc: func(event.DeleteEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldNode, ok1 := e.ObjectOld.(*corev1.Node)
+			newNode, ok2 := e.ObjectNew.(*corev1.Node)
+			return ok1 && ok2 && isNodeReady(oldNode) != isNodeReady(newNode)
 		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
