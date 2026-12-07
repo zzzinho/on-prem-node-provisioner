@@ -1,49 +1,144 @@
 # ONP — On-Prem Node Provisioner
 
-Pending 파드의 spec 을 보고 적합한 on-prem 물리 노드를 Wake-on-LAN 으로 깨우고, 비면 안전하게 drain 후 전원을 끄는 Kubernetes 컨트롤러. 전원 제어는 pluggable.
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
+[![API](https://img.shields.io/badge/API-onp.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
 
-## 상태
+ONP 는 꺼져 있는 on-prem 물리 노드를 필요할 때 Wake-on-LAN 으로 켜고, 비면 drain 한 뒤 전원을 끄는 Kubernetes 컨트롤러입니다. 어떤 노드를 켤지는 노드 사용률이 아니라 스케줄되지 못한 파드의 spec 을 보고 정합니다.
 
-**Phase 1 (MVP) 완료** ✅ — M1~M5 구현 + DESIGN/CLAUDE 불변식 정합성 패스(C1~C7) 완료. 155 단위 테스트 통과, 실하드웨어 E2E #1~#4 검증 통과(차트 0.6.0). 수직 슬라이스(WoL wake → 자동 scale-up → 안전 scale-down → 운영 폴리시)가 실하드웨어에서 동작 검증됨.
+클라우드 오토스케일러가 VM 을 만들고 지우는 자리에서, ONP 는 이미 클러스터에 join 된 물리 서버의 전원만 다룹니다.
 
-> **알려진 한계 (ONP 스코프 밖)**: 일부 NIC(예: Realtek RTL8125B)은 장시간 종료 후 WoL 매직 패킷에 응답하지 않을 수 있습니다 — NIC/스위치의 하드웨어·펌웨어 특성이며 노드 운영자 책임(Non-Goal). ONP 는 이 경우 boot-timeout → `Failed` 로 안전하게 처리하며, 신뢰성 있는 전원 제어가 필요하면 Phase 2 의 IPMI provider 로 교체할 수 있습니다(pluggable PowerProvider).
+## 주요 특징
 
-- ✅ **M1 — Walking Skeleton**: WoL 매직 패킷 빌더 + `wol-probe` CLI (표준 라이브러리만) + 멀티스테이지 Docker 이미지. 같은 L2 의 실제 꺼진 노드를 깨우는 것까지 end-to-end 검증 완료.
-- ✅ **M2 — 최소 컨트롤러**: `Machine` CRD + 컨트롤러 + `onp-wol-agent` 로 선언적 wake (`onp.io/wake-now` 어노테이션).
-- ✅ **M3 — 자동 scale-up**: `NodePool` CRD + fit 시뮬레이션으로 pending 파드에 맞는 노드를 자동 wake (`maxNodes`/`cooldown` 가드 포함). 실하드웨어 E2E 검증 — wake 부터 파드 스케줄까지 ~40초.
-- ✅ **M4 — Safe Shutdown**: 빈 노드를 자동 drain(PDB 존중) 후 전원 차단. 상태 전이 `Ready → Draining → ShuttingDown → Off`. 실하드웨어 E2E 검증 — 성공경로(빈 노드 자동 종료) + 안전경로(PDB 로 보호된 노드는 drain timeout 시 `Failed` + uncordon, 데이터 무중단) 모두 통과.
-- ✅ **M5 — 운영 폴리시 + 배포**: `minNodes` 하한, `maxConcurrent`, `onp.io/do-not-disrupt`(Node/Pod), `cooldown.scaleDown`, 외부 노드 손실/shutdown 타임아웃 처리, leader election wiring, `onp_*` `/metrics` 5종, Helm 차트 마감(PSA·lease RBAC). 실하드웨어 E2E #4 검증 통과(차트 0.6.0).
+- **워크로드 기반 scale-up**: pending 파드의 nodeSelector·required node affinity·taint 허용·리소스 요청을 꺼진 노드의 모양과 맞춰 보고, 그 파드가 실제로 올라갈 수 있는 노드만 켭니다.
+- **안전한 scale-down**: 빈 노드를 cordon 하고 Eviction API 로 파드를 내립니다(PodDisruptionBudget 존중). 결과가 모호하면 전원을 끄지 않고 `Failed` 로 멈춥니다.
+- **선언적 CRD**: 정책은 `NodePool`, 물리 노드 하나는 `Machine` 으로 선언합니다. 상태 머신은 `Machine.status` 에 있어 컨트롤러가 재시작해도 이어서 동작합니다.
+- **교체 가능한 전원 제어**: 전원 켜기는 `PowerProvider` 인터페이스 뒤에 있습니다. 현재 구현은 Wake-on-LAN 하나입니다.
 
-전체 마일스톤(M1 → M5)은 [`ROADMAP.md`](ROADMAP.md) 참조.
+## 동작 방식
 
-## 설치
+ONP 는 세 컴포넌트로 나뉩니다. WoL 매직 패킷은 L2 브로드캐스트라 호스트 네트워크가 필요하고, 전원을 끄려면 대상 노드 위에서 특권 명령을 실행해야 합니다. 이 둘을 컨트롤러와 합치면 권한이 과해지므로 따로 둡니다.
 
-전제: 클러스터의 노드들이 **이미 join 된** 상태여야 합니다 (ONP 는 전원만 다룹니다 — OS/kubelet 설치는 운영자 책임). 깨울 노드의 NIC 에 Wake-on-LAN 이 무장돼 있어야 합니다 (`ethtool -s <nic> wol g`).
-
-```bash
-# 1) 노드 라벨링 — 각 컴포넌트가 갈 곳을 정한다
-kubectl label node <always-on-node> onp.io/always-on=true   # 컨트롤러 + wol-agent (항상 켜진 노드)
-kubectl label node <wakeable-node>  onp.io/managed=true      # shutdown-agent (ONP 가 켜고 끄는 노드)
-#    nodeRetention: Delete 풀이면 Node 에 단 라벨은 Node 와 함께 지워진다. onp.io/managed 는
-#    NodePool template.labels (또는 Machine spec.labels) 에도 적어 둘 것 — 없으면 다시 깨운
-#    노드에 shutdown-agent 가 뜨지 않아 다음 scale-down 이 shutdown timeout 으로 Failed 가 된다.
-
-# 2) 설치 (차트 기본 이미지 경로는 ghcr.io/zzzinho/<component>. 아직 prebuilt 이미지를
-#    배포하지 않으므로, 클러스터가 pull 할 수 있는 레지스트리로 직접 빌드·푸시한 뒤
-#    image.registry/repository 를 override 하세요. Makefile 의 docker-build/docker-push 참고.)
-helm install onp ./charts/onp -n onp-system --create-namespace \
-  --set image.registry=<your-registry> --set image.repository=<your-namespace>
-
-# PSA 를 강제하는 클러스터라면 privileged shutdown-agent 가 뜨도록 네임스페이스 라벨링
-kubectl label ns onp-system pod-security.kubernetes.io/enforce=privileged
+```mermaid
+flowchart LR
+  crd[("Machine / NodePool<br/>(onp.io/v1alpha1)")]
+  subgraph cp["항상 켜진 노드 (onp.io/always-on=true)"]
+    ctrl["onp-controller<br/>Deployment"]
+    wol["onp-wol-agent<br/>DaemonSet · hostNetwork"]
+  end
+  subgraph mn["관리 대상 노드 (onp.io/managed=true)"]
+    sd["onp-shutdown-agent<br/>DaemonSet · privileged"]
+  end
+  ctrl -->|"watch / update"| crd
+  ctrl -->|"HTTP POST /wake (bearer token)"| wol
+  wol -->|"WoL 매직 패킷 (L2 브로드캐스트)"| mn
+  sd -->|"자기 노드의 Machine watch"| crd
+  sd -->|"nsenter systemctl poweroff"| mn
 ```
 
-> 이미지를 직접 빌드한다면: controller/wol-agent 는 기본 타깃, **shutdown-agent 는 privileged 런타임**으로 빌드해야 합니다 (`nsenter` 필요) —
-> `make docker-build docker-push REGISTRY=<your-registry> TAG=<tag>` 가 셋을 알맞은 타깃으로 빌드합니다.
->
-> **wol-agent 인증**: 컨트롤러↔wol-agent 는 공유 bearer token 으로 인증하며, 차트가 토큰 Secret 을 자동 생성·persist 합니다 (`wolAgent.auth.enabled=true` 기본). 별도 설정 없이 동작하고, 기존 Secret 을 쓰려면 `wolAgent.auth.existingSecret` 으로 지정합니다.
+| 컴포넌트 | 배포 | 하는 일 |
+|---|---|---|
+| `onp-controller` | Deployment | `Pod`·`Node`·`Machine`·`NodePool` 을 watch 하며 상태 머신을 구동합니다. 켤 노드·끌 노드를 고르고 drain 을 진행합니다. |
+| `onp-wol-agent` | DaemonSet, `hostNetwork: true` | `POST /wake` 를 받아 같은 L2 세그먼트로 매직 패킷을 보냅니다. Kubernetes API 는 쓰지 않습니다. |
+| `onp-shutdown-agent` | DaemonSet, `privileged: true`, `hostPID: true` | 자기 노드의 `Machine` 이 `ShuttingDown` 이 되면 호스트에서 `systemctl poweroff` 를 실행합니다. |
 
-### 샘플 매니페스트
+컨트롤러와 shutdown-agent 는 직접 통신하지 않고 `Machine.status` 를 통해 조율합니다.
+
+### Machine 상태
+
+```mermaid
+stateDiagram-v2
+  [*] --> Off
+  Off --> Booting: wake (pending 파드 또는 onp.io/wake-now)
+  Booting --> Ready: Node Ready
+  Booting --> Failed: boot timeout
+  Ready --> Draining: 빈 노드 (또는 onp.io/drain-now)
+  Ready --> Off: 외부 요인으로 NotReady (node-loss grace 뒤)
+  Draining --> ShuttingDown: 파드가 모두 내려감
+  Draining --> Failed: drain timeout (uncordon)
+  ShuttingDown --> Off: Node NotReady 확인
+  ShuttingDown --> Failed: shutdown timeout
+```
+
+`Failed` 는 운영자가 원인을 확인하고 직접 풀어야 하는 상태입니다([트러블슈팅](#트러블슈팅) 참고).
+
+### Scale-up
+
+1. 스케줄되지 못한(`Unschedulable`) 파드가 생깁니다.
+2. 컨트롤러가 `Off` 인 Machine 들 가운데 그 파드가 올라갈 수 있는 노드를 고릅니다. 꺼진 노드의 모양은 `Machine.spec.capacity`, `Machine.spec.labels`, `NodePool.template` 으로 판단합니다.
+3. `maxNodes`·`cooldown.scaleUp` 을 확인하고 Machine 을 `Booting` 으로 옮긴 뒤 wol-agent 에 wake 를 요청합니다.
+4. Node 가 Ready 가 되면 `Ready` 로 옮기고, 풀의 template 라벨·taint 를 Node 에 적용하며, 이전 scale-down 에서 ONP 가 건 cordon 을 풉니다.
+
+fit 판단은 시뮬레이션이고 실제 배치는 kube-scheduler 가 합니다. preferred affinity, 파드 간 affinity/anti-affinity, topology spread, host port, 볼륨 개수 제한은 보지 않습니다.
+
+### Scale-down
+
+1. `Ready` 노드에 DaemonSet·static 파드를 빼고 아무 파드도 없으면, `consolidateAfter` 동안 그 상태가 이어지는지 봅니다. Ready 가 된 지 2분이 지나지 않은 노드와 Node 가 NotReady 인 노드는 대상이 아닙니다.
+2. `minNodes`·`maxConcurrent`·`cooldown.scaleDown`·`onp.io/do-not-disrupt` 를 확인합니다.
+3. 노드를 cordon 하고 Eviction API 로 남은 파드를 내립니다(`Draining`).
+4. `ShuttingDown` 으로 옮기면 shutdown-agent 가 호스트를 끕니다. Node 가 NotReady 가 되면 `Off` 입니다.
+
+자세한 설계와 실패 모드는 [`docs/DESIGN.md`](docs/DESIGN.md) 에 있습니다.
+
+## 요구 사항
+
+- **이미 join 된 노드**: ONP 는 OS·kubelet 설치나 클러스터 join 을 하지 않습니다. 켜고 끌 노드는 한 번 join 돼 있어야 하고, 켜지면 kubelet 이 다시 Ready 를 보고해야 합니다.
+- **항상 켜진 노드 하나 이상**: 컨트롤러와 wol-agent 가 이 노드에 뜹니다. 컨트롤 플레인 노드가 보통 이 역할을 합니다.
+- **같은 L2 세그먼트**: wol-agent 가 뜨는 노드와 깨울 노드가 브로드캐스트가 닿는 같은 네트워크에 있어야 합니다. 매직 패킷은 라우터를 넘지 못합니다.
+- **Wake-on-LAN**: 깨울 노드의 BIOS/UEFI 와 NIC 에서 WoL 이 켜져 있어야 합니다(`ethtool -s <nic> wol g`).
+- **systemd 호스트**: shutdown-agent 는 호스트의 `systemctl poweroff` 로 전원을 끕니다.
+- **privileged 파드 허용**: shutdown-agent 가 privileged 이므로, Pod Security Admission 을 강제하는 클러스터라면 설치 네임스페이스에 `privileged` 를 허용해야 합니다.
+- **Helm 3 이상**, 컨테이너 이미지를 올릴 레지스트리.
+
+ONP 는 client-go v0.34 / controller-runtime v0.22 로 빌드되며, 실하드웨어 검증은 microk8s 클러스터에서 했습니다. 그 밖의 배포판·버전 호환성은 아직 정리하지 않았습니다.
+
+## 빠른 시작
+
+### 1. 이미지 빌드와 푸시
+
+게시된 이미지나 Helm 저장소는 아직 없습니다. 저장소를 받아 클러스터가 pull 할 수 있는 레지스트리로 세 이미지를 빌드·푸시합니다.
+
+```bash
+git clone https://github.com/zzzinho/on-prem-node-provisioner.git
+cd on-prem-node-provisioner
+make docker-push REGISTRY=<your-registry>/onp
+```
+
+이미지는 `<REGISTRY>/<component>:<TAG>` 로 태깅됩니다. `TAG` 기본값은 차트의 `appVersion` 과 같고, `PLATFORM` 기본값은 `linux/amd64` 입니다. shutdown-agent 는 `nsenter` 가 든 별도 런타임 단계로 빌드되며, Makefile 이 알아서 처리합니다.
+
+### 2. 노드 라벨
+
+```bash
+# 컨트롤러와 wol-agent 가 뜰 항상 켜진 노드. 이 라벨이 있는 노드는 scale-down 대상에서도 빠집니다.
+kubectl label node <always-on-node> onp.io/always-on=true
+
+# ONP 가 켜고 끌 노드. shutdown-agent 가 이 라벨로 배치됩니다.
+kubectl label node worker-1 onp.io/managed=true
+```
+
+> `nodeRetention: Delete` 풀이라면 Node 에 손으로 단 라벨은 ONP 가 노드를 끌 때 Node 와 함께 지워집니다. `onp.io/managed=true` 를 `NodePool.spec.template.labels`(또는 `Machine.spec.labels`)에도 적어 두세요. 빠지면 다시 깨운 노드에 shutdown-agent 가 뜨지 않아, 다음 scale-down 이 shutdown timeout 뒤 `Failed` 가 됩니다.
+
+### 3. Helm 설치
+
+```bash
+kubectl create namespace onp-system
+# Pod Security Admission 을 강제하는 클러스터라면
+kubectl label ns onp-system pod-security.kubernetes.io/enforce=privileged
+
+helm install onp ./charts/onp -n onp-system \
+  --set image.registry=<your-registry> \
+  --set image.repository=onp
+```
+
+차트는 이미지를 `<image.registry>/<image.repository>/<component>:<tag>` 에서 받습니다. 1단계의 `REGISTRY` 와 같은 경로가 되도록 두 값을 함께 지정하세요. 기본값(`ghcr.io/zzzinho`)에는 게시된 이미지가 없습니다. 레지스트리가 인증된 pull 을 요구한다면 파드에 imagePullSecret 을 따로 붙여야 합니다.
+
+설치가 끝나면 컨트롤러와 wol-agent 가 Running 인지 확인합니다. shutdown-agent 는 `onp.io/managed=true` 노드가 켜져 있을 때만 뜹니다.
+
+```bash
+kubectl -n onp-system get deploy,ds,pods
+```
+
+### 4. NodePool 과 Machine 작성
 
 ```yaml
 apiVersion: onp.io/v1alpha1
@@ -51,132 +146,197 @@ kind: NodePool
 metadata:
   name: edge
 spec:
-  minNodes: 0                 # 항상 켜둘 하한 (0 = 비면 전부 꺼도 됨)
-  maxNodes: 5                 # 켤 수 있는 상한 (생략 시 무제한)
+  minNodes: 0                    # 항상 켜 둘 하한
+  maxNodes: 5                    # 켤 수 있는 상한 (생략 시 무제한)
   machineSelector:
     matchLabels: { onp.io/pool: edge }
   template:
-    labels: { onp.io/pool: edge }   # fit 시뮬레이션에 쓰는 노드 라벨
+    labels: { onp.io/pool: edge }  # 깨운 Node 에 붙일 라벨, fit 판단에도 씀
   disruption:
     consolidationPolicy: WhenEmpty
-    consolidateAfter: 5m      # 빈 채로 이만큼 유지돼야 끔 (미설정 시 자동 scale-down off)
-    maxConcurrent: 1          # 풀에서 동시에 drain 할 노드 수 (기본 1)
+    consolidateAfter: 5m         # 미설정이면 자동 scale-down 을 하지 않음
+    maxConcurrent: 1
   cooldown:
     scaleUp: 30s
     scaleDown: 5m
   drain:
-    timeoutSeconds: 300       # 초과 시 멈춤 + uncordon + Failed (force=false 기본)
+    timeoutSeconds: 300
     force: false
-  nodeRetention: Retain       # Delete 면 ONP 가 끈 노드의 Node 객체를 지움 (기본 Retain)
+  nodeRetention: Retain
 ---
 apiVersion: onp.io/v1alpha1
 kind: Machine
 metadata:
   name: worker-1
-  labels: { onp.io/pool: edge }     # 이 라벨로 위 풀에 속한다
+  labels: { onp.io/pool: edge }  # 위 풀의 machineSelector 와 맞아야 함
 spec:
-  nodeName: worker-1                # = Node.name (Phase 1)
-  capacity: { cpu: "8", memory: 32Gi }   # 꺼진 상태 fit 체크의 source of truth
+  nodeName: worker-1             # 이 Machine 이 가리키는 Node 이름
+  capacity: { cpu: "8", memory: 32Gi }  # 꺼져 있을 때 fit 판단에 쓰는 용량
   power:
     provider: wol
     wol:
       macAddress: "aa:bb:cc:dd:ee:ff"
-      # broadcastAddress: 192.168.1.255   # 생략 시 255.255.255.255
+      # broadcastAddress: 192.168.1.255  # 생략 시 255.255.255.255
 ```
 
 ```bash
-kubectl apply -f nodepool-and-machines.yaml
+kubectl apply -f nodepool-and-machine.yaml
+kubectl get nodepools,machines
+```
 
-# 데모: 풀의 노드를 모두 끈 뒤 파드를 띄우면 적합한 노드가 자동으로 깨어난다
-kubectl run demo --image=nginx --overrides='{"spec":{"nodeSelector":{"onp.io/pool":"edge"}}}'
+`Machine` 과 `NodePool` 은 cluster-scoped 리소스입니다. 주석이 달린 예시는 [`config/samples/`](config/samples/) 에 있습니다.
+
+### 5. 동작 확인
+
+풀의 노드가 꺼진 상태에서 그 풀을 요구하는 파드를 만들면 노드가 깨어납니다.
+
+```bash
+kubectl run demo --image=nginx \
+  --overrides='{"spec":{"nodeSelector":{"onp.io/pool":"edge"}}}'
 kubectl get machines -w          # Off → Booting → Ready
 ```
 
-수동 트리거도 가능합니다: `kubectl annotate machine worker-1 onp.io/wake-now=true` (wake) / `onp.io/drain-now=true` (drain).
+파드를 지우면 `consolidateAfter` 와 2분의 정착 시간이 지난 뒤 노드가 `Draining → ShuttingDown → Off` 로 꺼집니다.
 
-## 운영 폴리시 (안전장치)
+수동으로도 트리거할 수 있습니다.
 
-ONP 의 기본값은 **"조용히 데이터를 잃지 않는다"** 입니다 — 모호한 결과는 항상 `Failed` 로 가고, 파괴적 동작은 명시적 opt-in 입니다.
+```bash
+kubectl annotate machine worker-1 onp.io/wake-now=true    # 켜기
+kubectl annotate machine worker-1 onp.io/drain-now=true   # drain 후 끄기
+```
 
-| Knob | 위치 | 동작 |
+## 설정
+
+### 운영 폴리시
+
+ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과가 모호하면 `Failed` 로 멈추고, 파괴적인 동작은 명시적으로 켜야 합니다.
+
+| 설정 | 위치 | 동작 |
 |---|---|---|
-| `minNodes` | NodePool | 풀이 이 아래로 내려가는 scale-down 을 거절 (켜진 노드 하한). Node 가 NotReady 인 Machine 은 켜진 노드로 세지 않는다. |
-| `maxNodes` | NodePool | 이 위로 올라가는 scale-up 을 거절. |
-| `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 중인 노드 수 상한 (기본 1 = 직렬). |
-| `disruption.consolidateAfter` | NodePool | 빈 채로 이만큼 유지돼야 끔. **미설정 시 자동 scale-down off.** 타이머는 Node 가 Ready 이고, Machine 이 Ready 가 된 지 2분이 지난 뒤에야 시작한다(깨운 이유가 된 파드가 붙을 시간). Node 가 NotReady 인 노드는 drain 하지 않고 노드 손실 경로(1분 grace 뒤 `Off`)로 보낸다. |
-| `cooldown.scaleUp` / `scaleDown` | NodePool | wake / power-off 결정 사이 최소 간격. |
-| `drain.timeoutSeconds` | NodePool | drain 이 못 끝내면 멈춤 + uncordon + `Failed` (force 아님). **10초 이상 권장** — cordon 뒤 10초 대기 중에 timeout 이 나면 빈 노드도 `Failed`. |
-| `drain.force` | NodePool | `true` 면 do-not-disrupt 파드도 evict (단, PDB 는 여전히 존중). 기본 `false`. |
-| `nodeRetention` | NodePool | `Delete` 면 ONP 가 끈 노드의 Node 객체를 지워 노드와 그 파드가 `kubectl` 에서 사라지고, 다음 부팅에 kubelet 이 다시 등록한다. 외부 손실·`Failed`·운영자 cordon/do-not-disrupt/always-on 이 있는 Node 는 지우지 않는다. **손으로 단 Node 라벨은 함께 사라지니 `Machine.spec.labels`·`template` 에 옮겨 적은 뒤 켤 것.** 기본 `Retain`. |
-| `onp.io/do-not-disrupt` | Node / Pod | Node 에 달면 그 노드는 자동 scale-down 제외. Pod 에 달면 그 노드는 "비지 않음"으로 취급돼 자동 종료 대상이 안 되고, 수동 drain 도 (force 아니면) 그 파드를 안 내린다. |
+| `minNodes` | NodePool | 풀의 켜진 노드가 이 아래로 내려가는 scale-down 을 거절합니다. Node 가 NotReady 인 Machine 은 켜진 노드로 세지 않습니다. 기본 0. |
+| `maxNodes` | NodePool | 이 위로 올라가는 scale-up 을 거절합니다. 생략하면 상한 없음. |
+| `disruption.consolidationPolicy` | NodePool | `WhenEmpty` 만 지원합니다. |
+| `disruption.consolidateAfter` | NodePool | 노드가 이만큼 계속 비어 있어야 끕니다. **`consolidationPolicy` 와 함께 설정하지 않으면 자동 scale-down 을 하지 않습니다.** 타이머는 Node 가 Ready 이고 Machine 이 Ready 가 된 지 2분이 지난 뒤에 시작합니다(깨운 이유가 된 파드가 붙을 시간). |
+| `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 하는 노드 수. 기본 1. |
+| `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | 풀의 wake / power-off 결정 사이 최소 간격. |
+| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고 uncordon 한 뒤 `Failed`. 기본 300. **10초 이상을 권장합니다**: drain 은 cordon 뒤 10초를 기다린 다음 파드를 내리므로, 그보다 짧으면 빈 노드도 `Failed` 가 됩니다. |
+| `drain.force` | NodePool | `true` 면 `onp.io/do-not-disrupt` 파드도 evict 합니다. PDB 는 그래도 존중합니다. 기본 `false`. |
+| `nodeRetention` | NodePool | `Delete` 면 ONP 가 끈 노드의 Node 객체를 지우고, 다음 부팅에 kubelet 이 다시 등록합니다. 외부 요인으로 꺼진 노드, `Failed`, 운영자가 cordon·do-not-disrupt·always-on 을 표시한 Node 는 지우지 않습니다. 손으로 단 Node 라벨은 함께 사라지니 `template.labels`·`Machine.spec.labels` 에 적어 두세요. 기본 `Retain`. |
+| `template.labels` / `template.taints` | NodePool | 깨운 Node 가 Ready 가 될 때 적용합니다. `Machine.spec.labels` 가 같은 키를 덮어씁니다. `onp.io/always-on` 은 적용하지 않습니다. |
+| `onp.io/always-on=true` | Node 라벨 | 그 노드는 scale-down 대상에서 빠지고, 컨트롤러·wol-agent 가 배치됩니다. |
+| `onp.io/do-not-disrupt=true` | Node / Pod 어노테이션 | Node 에 달면 자동 scale-down 에서 빠집니다. Pod 에 달면 그 노드는 비지 않은 것으로 보고, 수동 drain 도 (`force` 가 아니면) 그 파드를 내리지 않습니다. |
+
+### 컨트롤러 동작 (Helm values)
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | 이미지 경로. tag 가 비면 차트의 `appVersion`. |
+| `controller.bootTimeout` | `10m` | 깨운 노드가 이 안에 Ready 가 안 되면 `Failed`. 그 사이 wake 를 다시 보냅니다. |
+| `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. |
+| `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. |
+| `controller.replicas` / `controller.leaderElect` | `1` / `false` | 여러 replica 를 쓰려면 `leaderElect: true` 도 켜야 합니다. |
+| `wolAgent.auth.enabled` | `true` | 컨트롤러와 wol-agent 사이 bearer token 인증. 차트가 토큰 Secret 을 만들고 업그레이드 때도 유지합니다. |
+| `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값을 지정하세요. |
+| `shutdownAgent.nodeSelector` | `onp.io/managed: "true"` | shutdown-agent 배치 대상. |
+| `placement.nodeSelector` | `onp.io/always-on: "true"` | 컨트롤러와 wol-agent 배치 대상. |
+| `namespace.create` | `false` | `true` 면 차트가 네임스페이스를 만들고 PSA 라벨(`namespace.podSecurityEnforce`, 기본 `privileged`)을 붙입니다. 이때는 `--create-namespace` 없이 설치합니다. |
+
+전체 값은 [`charts/onp/values.yaml`](charts/onp/values.yaml) 에 있습니다.
+
+### 업그레이드
+
+```bash
+helm upgrade onp ./charts/onp -n onp-system --reuse-values
+kubectl apply -f charts/onp/crds/
+```
+
+Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초 install 때만 설치). 새 버전이 CRD 를 바꿨다면 업그레이드 뒤 직접 적용하세요. 적용하지 않으면 컨트롤러가 `unknown field` 를 기록하고 상태 머신 일부가 동작하지 않을 수 있습니다.
 
 ## 관측성
 
-컨트롤러가 `/metrics` (`:8080`) 로 Prometheus 메트릭을 노출합니다 (`onp_` 접두사):
+컨트롤러는 `:8080/metrics` 로 Prometheus 메트릭을 노출합니다.
 
-- `onp_nodes_total{pool,state}` — 풀·상태별 Machine 수 (gauge)
-- `onp_scale_up_latency_seconds` — power-on → Node Ready 까지 (histogram)
-- `onp_power_on_total{provider,result}` — power-on 명령 수 (counter)
-- `onp_drain_failure_total{reason}` — 실패한 drain/power-off 수 (counter)
-- `onp_pending_unschedulable` — 노드를 기다리는 unschedulable 파드 수 (gauge)
+| 메트릭 | 종류 | 설명 |
+|---|---|---|
+| `onp_nodes_total{pool,state}` | gauge | 풀·상태별 Machine 수 |
+| `onp_scale_up_latency_seconds` | histogram | power-on 부터 Node Ready 까지 걸린 시간 |
+| `onp_power_on_total{provider,result}` | counter | power-on 명령 수 (`result`: `success`, `error`) |
+| `onp_drain_failure_total{reason}` | counter | 실패한 drain·power-off 수 (`reason`: `drain_timeout`, `shutdown_timeout`) |
+| `onp_pending_unschedulable` | gauge | 노드를 기다리는 unschedulable 파드 수 |
 
-흐름은 Events 로도 따라갈 수 있습니다: `kubectl describe machine <name>` (Waking/Ready/Draining/ScaleDown/ScaleDownBlocked/NodeLost 등).
+진행 과정은 Event 로 따라갈 수 있습니다.
+
+```bash
+kubectl describe machine worker-1
+kubectl get events --field-selector involvedObject.kind=Machine
+```
+
+주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `PoweringOff`, `PoweredOff`, `NodeLost`, `BootTimeout`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`.
 
 ## 트러블슈팅
 
-- **노드가 안 깨어남**: NIC WoL 무장(`ethtool <nic> | grep Wake-on` → `g`)을 확인하세요. 무장은 **비영속** — 재부팅 시 풀릴 수 있습니다 (ONP 외부, 노드 운영자 책임). wol-agent 와 대상 노드가 **같은 L2 세그먼트**여야 합니다 (브로드캐스트는 라우팅 경계를 못 넘음).
-- **노드가 ICMP 를 막음**: liveness 는 ping 이 아니라 **Node Ready** 로 판정합니다 — 정상입니다.
-- **scale-up 으로 깨운 노드가 스케줄 안 됨**: 이전 scale-down 이 남긴 cordon 일 수 있습니다. ONP 는 `Booting→Ready` 에서 **자기가 단 cordon(`onp.io/cordoned-by-onp`)만** 자동 해제합니다 (운영자 수동 cordon 은 건드리지 않음).
-- **shutdown-agent 가 안 뜸**: 대상 노드에 `onp.io/managed=true` 라벨이 있는지, 네임스페이스가 privileged PSA 를 허용하는지 확인하세요.
-- **자동 scale-down 이 안 일어남**: `disruption.consolidationPolicy: WhenEmpty` **와** `consolidateAfter` 가 **둘 다** 설정돼야 합니다 (둘 중 하나라도 없으면 off — 의도된 안전 기본값).
-- **차트 업그레이드 후 새 CRD 필드가 안 보임 / 컨트롤러가 `unknown field` 로그**: Helm 은 `helm upgrade` 시 `crds/` 의 CRD 를 **갱신하지 않습니다**(최초 install 만). 새 필드가 적용 안 돼 상태 머신 일부가 동작하지 않을 수 있습니다. 업그레이드 후 **`kubectl apply -f charts/onp/crds/`** 를 명시적으로 실행하세요. (`kubectl explain` 은 클라이언트 OpenAPI 캐시 때문에 직후 stale 일 수 있음 — `rm -rf ~/.kube/cache` 후 재확인.)
-- **깨운 노드에 파드가 안 붙음 (라벨)**: `nodeSelector`/affinity 로 풀을 고른 파드는 **실제 Node 가 그 라벨을 carry** 해야 스케줄됩니다. ONP 는 노드가 `Ready` 가 될 때 `NodePool.template.labels`(Machine `spec.labels` 로 덮어씀)와 `template.taints` 를 그 Node 에 적용하므로, 풀 라벨은 보통 자동으로 붙습니다. 파드가 요구하는 라벨이 안 붙는다면 그 라벨을 `NodePool.template.labels` 또는 `Machine.spec.labels` 에 추가하세요 (ONP 는 선언한 것만 더하며, 운영자가 손으로 단 라벨은 지우지 않습니다). (이전 cordon 이 원인인 경우는 위 항목 참고.)
+- **노드가 깨어나지 않음**
+  - NIC 의 WoL 이 켜져 있는지 확인합니다(`ethtool <nic> | grep Wake-on` 이 `g`). 이 설정은 재부팅 뒤 풀릴 수 있으니 호스트에서 영속화하세요.
+  - wol-agent 가 뜬 노드와 대상 노드가 같은 L2 세그먼트인지 확인합니다.
+  - 일부 NIC(예: Realtek RTL8125B)은 오래 꺼져 있으면 매직 패킷에 응답하지 않는 것이 관측됐습니다. NIC·펌웨어 특성이라 ONP 가 고칠 수 없고, ONP 는 boot timeout 뒤 `Failed` 로 처리합니다.
+  - 노드가 ICMP 를 막아도 상관없습니다. ONP 는 ping 이 아니라 Node Ready 로 판단합니다.
+- **깨운 노드에 파드가 스케줄되지 않음**
+  - 파드가 요구하는 라벨이 Node 에 있는지 확인합니다. ONP 는 `template.labels`·`Machine.spec.labels` 에 선언한 라벨만 붙이고, 손으로 단 라벨은 지우지 않습니다.
+  - cordon 이 남아 있다면 누가 건 것인지 봅니다. ONP 는 자기가 건 cordon(`onp.io/cordoned-by-onp` 어노테이션)만 풉니다.
+- **자동 scale-down 이 일어나지 않음**
+  - `disruption.consolidationPolicy: WhenEmpty` 와 `consolidateAfter` 가 둘 다 설정돼 있는지 확인합니다.
+  - `minNodes`, `onp.io/always-on`, `onp.io/do-not-disrupt`, `cooldown.scaleDown` 이 막고 있을 수 있습니다. `ScaleDownBlocked` Event 에 이유가 나옵니다.
+- **shutdown-agent 가 뜨지 않음**: 노드에 `onp.io/managed=true` 가 있는지, 네임스페이스가 privileged 파드를 허용하는지 확인합니다.
+- **Machine 이 `Failed`**: Event 로 원인(`BootTimeout`, `DrainTimeout`, `ShutdownTimeout` 등)을 확인하고 해결한 뒤, 노드의 실제 상태에 맞게 status 를 직접 옮깁니다. 예를 들어 drain timeout 으로 멈췄고 노드가 살아 있다면:
 
-## 아키텍처
+  ```bash
+  kubectl patch machine worker-1 --subresource=status --type merge -p '{"status":{"state":"Ready"}}'
+  ```
 
-ONP 는 세 컴포넌트로 나뉩니다. 한 바이너리로 합치지 않는 이유는 보안 표면 때문입니다 — WoL 매직 패킷은 L2 브로드캐스트라 **호스트 네트워크**가 필요하고, 전원을 끄려면 대상 노드 위에서 **특권 명령**을 실행해야 합니다. 둘을 컨트롤러와 합치면 권한이 과해집니다.
+- **업그레이드 뒤 새 CRD 필드가 보이지 않음**: [업그레이드](#업그레이드) 참고. `kubectl explain` 결과가 낡았다면 `~/.kube/cache` 를 지우고 다시 확인합니다.
 
-```mermaid
-flowchart LR
-  crd[("Machine / NodePool<br/>(onp.io/v1alpha1)")]
-  subgraph cp["컨트롤 플레인 노드 (항상 켜짐)"]
-    ctrl["onp-controller<br/>Deployment"]
-    wol["onp-wol-agent<br/>DaemonSet · hostNetwork"]
-  end
-  subgraph mn["관리 대상 노드 (ONP 가 켜고 끔)"]
-    sd["onp-shutdown-agent<br/>DaemonSet · privileged"]
-  end
-  ctrl -->|"watch / update"| crd
-  ctrl -->|"HTTP /wake"| wol
-  wol -->|"WoL 매직 패킷 (L2 브로드캐스트)"| mn
-  ctrl -.->|"state=ShuttingDown"| crd
-  sd -->|"watch 자기 호스트의 Machine"| crd
-  sd -->|"nsenter systemctl poweroff"| mn
-```
+## 한계와 범위
 
-### 컴포넌트
+ONP 가 하지 않는 것:
 
-- **`onp-controller`** (Deployment, leader-elected) — 두뇌. `Pod`/`Node`/`Machine`/`NodePool` 을 watch 하며 `Machine.status.state` 상태 머신을 구동한다. pending 파드에 맞는 꺼진 노드를 고르는 **scale-up** 선정, 빈 노드를 끄는 **scale-down** 선정, **drain 오케스트레이션**(cordon → Eviction API → ShuttingDown)이 여기 있다. RBAC 는 최소 — Pod/Node read, Eviction, Machine/NodePool RW. 선정 로직은 직접 전원을 만지지 않고 어노테이션(`onp.io/wake-now`, `onp.io/drain-now`)을 달아 상태 머신을 태우므로, 수동·자동 경로가 한 코드 경로를 공유한다.
+- OS·kubelet 설치, PXE, cloud-init, 새 노드의 클러스터 join
+- 노드 헬스 체크와 자가 치유
+- 파드 스케줄링 자체(kube-scheduler 의 일)
+- 사용률 기반 consolidation·bin-packing(`WhenUnderutilized` 는 없음)
+- 멀티 클러스터
 
-- **`onp-wol-agent`** (DaemonSet, `hostNetwork: true`, 항상 켜진 노드에만) — 컨트롤러의 wake 전송부. `POST /wake` 를 받아 같은 L2 세그먼트로 매직 패킷을 브로드캐스트한다. **Kubernetes 의존성 0** — 클러스터 API 를 전혀 만지지 않는 순수 네트워크 데몬이라 ClusterRole 도 없다. (라우팅 경계 너머로는 L2 브로드캐스트가 안 넘으므로 컨트롤러와 분리되어 있다.)
+현재 한계:
 
-- **`onp-shutdown-agent`** (DaemonSet, `privileged: true`, 관리 대상 노드에만) — 전원 차단부. **자기 호스트의 `Machine` 만** watch 하다가 `state == ShuttingDown` 을 보면 `nsenter` 로 PID 1 네임스페이스에 들어가 `systemctl poweroff` 를 실행한다(graceful — 멱등 보장). 컨트롤러와는 직접 RPC 가 아니라 `Machine.status` watch 로 조율하므로, 컨트롤러가 재시작해도 idempotent 하고 별도 통신 채널이 필요 없다.
+- 전원 켜기는 Wake-on-LAN 만 구현돼 있습니다. IPMI·Redfish 는 `PowerProvider` 인터페이스 자리만 있고 구현이 없습니다. 전원 끄기는 항상 shutdown-agent 를 거칩니다.
+- `Failed` 에서 자동으로 재시도하지 않습니다.
+- WoL 은 응답이 없는 프로토콜이라, 노드가 켜지지 않은 이유(패킷 미도달, BIOS 설정, 부팅 실패)를 ONP 가 구분하지 못합니다.
 
-### CRD
+## 프로젝트 상태
 
-- **`Machine`** — 개별 물리 노드 하나. 정체성(`nodeName`), 꺼진 상태에서의 fit 체크용 `capacity`, 전원 설정(`power.provider` + provider별 config), 그리고 **상태 머신의 source of truth** 인 `status.state`(`Off → Booting → Ready → Draining → ShuttingDown → Off` / `Failed`).
-- **`NodePool`** — 라벨로 묶인 노드 그룹의 정책. `minNodes`/`maxNodes`, `disruption`(`WhenEmpty` + `consolidateAfter` + `maxConcurrent`), `cooldown`(scaleUp/scaleDown), `drain`(timeout, force). 자세한 안전장치는 아래 [운영 폴리시](#운영-폴리시-안전장치) 참조.
-
-### Power Provider (pluggable)
-
-전원-켜기 메커니즘은 `PowerProvider` 인터페이스(`PowerOn`/`PowerOff`/`PowerStatus`/`Capabilities`) 뒤에 숨어 있다. 호출 측은 `Capabilities()` 를 보고 분기하므로, IPMI/Redfish 추가는 **새 구현체 등록만**으로 끝난다. Phase 1 은 WoL(`{CanPowerOn: true}`)만 — 끄기는 항상 shutdown-agent 경로이고, `PowerOff` 는 이후 hard-cut fallback 용 자리만 잡아 뒀다.
+API 는 `v1alpha1` 이며 호환되지 않는 변경이 있을 수 있습니다. Phase 1(WoL wake, 자동 scale-up, 안전한 scale-down, 운영 폴리시, Helm 차트)이 구현돼 있고, 실제 물리 노드로 구성한 microk8s 클러스터에서 wake 부터 파드 스케줄, drain, 전원 차단까지 검증했습니다. 버전별 변경과 검증 기록, 이후 계획은 [`ROADMAP.md`](ROADMAP.md) 에 있습니다.
 
 ## 문서
 
-- [`docs/DESIGN.md`](docs/DESIGN.md) — 설계 문서 (Google 스타일)
-- [`CLAUDE.md`](CLAUDE.md) — 코드 작성 가이드
-- [`ROADMAP.md`](ROADMAP.md) — 마일스톤 (M1 → M5)
+- [`docs/DESIGN.md`](docs/DESIGN.md): 설계 문서. 목표, 트레이드오프, 상태 머신, 실패 모드
+- [`docs/e2e/`](docs/e2e/README.md): 실클러스터 검증 시나리오
+- [`ROADMAP.md`](ROADMAP.md): 마일스톤, 버전별 변경, 검증 기록
+- [`config/samples/`](config/samples/): 예시 `NodePool`·`Machine`
 
-## License
+## 기여
+
+이슈와 PR 을 환영합니다. 동작을 바꾸는 변경은 먼저 이슈로 의도를 나눠 주세요.
+
+```bash
+make build      # 세 바이너리 빌드
+make test       # 단위 테스트
+make vet
+make fmt
+make generate   # API 타입을 바꿨다면 DeepCopy 재생성
+make manifests  # CRD·RBAC 재생성
+```
+
+설계 원칙과 코드 작성 시 지켜야 할 제약은 [`CLAUDE.md`](CLAUDE.md) 에 정리돼 있습니다.
+
+## 라이선스
 
 [Apache License 2.0](LICENSE)
