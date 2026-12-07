@@ -51,7 +51,8 @@ stateDiagram-v2
   [*] --> Off
   Off --> Booting: wake (pending 파드 또는 onp.io/wake-now)
   Booting --> Ready: Node Ready
-  Booting --> Failed: boot timeout
+  Off --> Ready: Node 가 이미 Ready (adopt)
+  Booting --> Failed: boot timeout / template 거절
   Ready --> Draining: 빈 노드 (또는 onp.io/drain-now)
   Ready --> Off: 외부 요인으로 NotReady (node-loss grace 뒤)
   Draining --> ShuttingDown: 파드가 모두 내려감
@@ -66,7 +67,7 @@ stateDiagram-v2
 
 1. 스케줄되지 못한(`Unschedulable`) 파드가 생깁니다.
 2. 컨트롤러가 `Off` 인 Machine 들 가운데 그 파드가 올라갈 수 있는 노드를 고릅니다. 꺼진 노드의 모양은 `Machine.spec.capacity`, `Machine.spec.labels`, `NodePool.template` 으로 판단합니다.
-3. `maxNodes`·`cooldown.scaleUp` 을 확인하고 Machine 을 `Booting` 으로 옮긴 뒤 wol-agent 에 wake 를 요청합니다.
+3. `maxNodes`·`cooldown.scaleUp` 을 확인하고 고른 Machine 에 `onp.io/wake-now` 를 답니다. Machine 컨트롤러가 이를 보고 wol-agent 에 wake 를 요청하고, 요청이 받아들여지면 Machine 을 `Booting` 으로 옮깁니다. 요청이 실패하면 `Off` 에 머문 채 다시 시도합니다.
 4. Node 가 Ready 가 되면 `Ready` 로 옮기고, 풀의 template 라벨·taint 를 Node 에 적용하며, 이전 scale-down 에서 ONP 가 건 cordon 을 풉니다.
 
 fit 판단은 시뮬레이션이고 실제 배치는 kube-scheduler 가 합니다. preferred affinity, 파드 간 affinity/anti-affinity, topology spread, host port, 볼륨 개수 제한은 보지 않습니다.
@@ -246,9 +247,13 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과�
 ### 업그레이드
 
 ```bash
-helm upgrade onp ./charts/onp -n onp-system --reuse-values
+helm upgrade onp ./charts/onp -n onp-system \
+  --set image.registry=<your-registry> \
+  --set image.repository=onp
 kubectl apply -f charts/onp/crds/
 ```
+
+설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 줍니다.
 
 Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초 install 때만 설치). 새 버전이 CRD 를 바꿨다면 업그레이드 뒤 직접 적용하세요. 적용하지 않으면 컨트롤러가 `unknown field` 를 기록하고 상태 머신 일부가 동작하지 않을 수 있습니다.
 
@@ -271,11 +276,12 @@ kubectl describe machine worker-1
 kubectl get events --field-selector involvedObject.kind=Machine
 ```
 
-주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `PoweringOff`, `PoweredOff`, `NodeLost`, `BootTimeout`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`.
+주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `PowerOnFailed`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `PoweringOff`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`.
 
 ## 트러블슈팅
 
 - **노드가 깨어나지 않음**
+  - wake 요청 자체가 실패하면(wol-agent 에 닿지 않음, 토큰 불일치 등) Machine 은 `Off` 에 머물고 `PowerOnFailed` Event 가 납니다. 컨트롤러가 backoff 로 다시 시도합니다.
   - NIC 의 WoL 이 켜져 있는지 확인합니다(`ethtool <nic> | grep Wake-on` 이 `g`). 이 설정은 재부팅 뒤 풀릴 수 있으니 호스트에서 영속화하세요.
   - wol-agent 가 뜬 노드와 대상 노드가 같은 L2 세그먼트인지 확인합니다.
   - 일부 NIC(예: Realtek RTL8125B)은 오래 꺼져 있으면 매직 패킷에 응답하지 않는 것이 관측됐습니다. NIC·펌웨어 특성이라 ONP 가 고칠 수 없고, ONP 는 boot timeout 뒤 `Failed` 로 처리합니다.
