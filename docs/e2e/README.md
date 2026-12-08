@@ -37,6 +37,48 @@ kubectl -n onp-system rollout status deploy/onp-controller
 >
 > **함정**: Helm 은 `helm upgrade` 시 `crds/` 의 CRD 를 갱신하지 않는다(최초 install 만). 차트를 올렸으면 위 `kubectl apply -f charts/onp/crds/` 를 꼭 같이 친다. 안 그러면 컨트롤러가 새 status 필드를 patch 하다 `unknown field` 로 거절당한다.
 
+### Argo CD 로 배포한 클러스터
+
+ONP 를 Argo CD Application(아래 예시는 이름 `onp`, 네임스페이스 `argocd`, automated prune·selfHeal)으로 배포했다면 위 Helm 명령을 쓰지 않는다. **`helm upgrade`·`helm uninstall` 금지** — Argo CD 가 관리하는 리소스를 Argo CD 밖에서 바꾸거나 지우게 된다. CRD(`crds/`)도 Argo CD 가 sync 하므로 `kubectl apply -f charts/onp/crds/` 도 필요 없다. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 CRD 가(그래서 Machine·NodePool 이) prune 되지 않는다.
+
+Application 은 차트를 Git 리비전으로 고정하고 `wolAgent.auth.existingSecret` 을 지정한다(Argo CD 는 `lookup` 을 못 해 렌더할 때마다 새 토큰을 만든다). 아래 `<Application 매니페스트>` 는 그 Application 을 정의한 파일이다.
+
+**버전 올리기** — 이미지 3개를 push 한 뒤 `<Application 매니페스트>` 의 `targetRevision` 을 새 리비전으로 바꿔 머지하고 적용한다. Application 을 상위 앱(app-of-apps)이 관리하지 않으면 머지만으로는 반영되지 않는다.
+
+```bash
+kubectl apply -f <Application 매니페스트>
+kubectl get application onp -n argocd \
+  -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revisions[0]}'   # Synced Healthy <SHA>
+```
+
+**머지 전 리비전 올려 보기** — 이미지 3개를 push 한 뒤 Application 의 리비전만 바꾸면 자동 동기화가 그 리비전을 반영한다. 확인은 위 `kubectl get application` 과 같다.
+
+```bash
+kubectl patch application onp -n argocd --type json \
+  -p '[{"op":"replace","path":"/spec/sources/0/targetRevision","value":"<브랜치 또는 SHA>"}]'
+```
+
+**손으로 값을 바꾸는 시험** — selfHeal 이 되돌리지 않게 자동 동기화를 끈다.
+
+```bash
+kubectl patch application onp -n argocd --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+```
+
+**끝(원복)** — `<Application 매니페스트>` 를 다시 적용하면 `targetRevision`·`automated` 가 파일 값으로 돌아온다. `Synced` 를 확인한다.
+
+```bash
+kubectl apply -f <Application 매니페스트>
+```
+
+**wol-agent 토큰** — Secret 은 `wolAgent.auth.existingSecret` 으로 지정한 것(키 `token`, 예: `onp-wol-auth`)이다. 값을 바꾸면 controller 와 wol-agent 를 함께 재시작한다. 차트에 checksum 어노테이션이 없어 Secret 이 바뀌어도 파드가 스스로 재시작하지 않는다. 노드를 깨우지 않고 토큰이 맞는지 확인하려면 `/wake` 에 **GET** 을 보낸다. 인증을 먼저 검사하므로 불일치면 `401`, 통과면 메서드 검사에서 `405` 로 끝나고 패킷은 나가지 않는다. **POST 는 쓰지 않는다** — 실제 wake 가 될 수 있다.
+
+```bash
+IP=$(kubectl get svc onp-wol-agent -n onp-system -o jsonpath='{.spec.clusterIP}')
+kubectl get secret onp-wol-auth -n onp-system -o jsonpath='{.data.token}' | base64 -d \
+  | sed 's/^/Authorization: Bearer /' \
+  | curl -s -o /dev/null -w '%{http_code}\n' -H @- http://$IP:9119/wake   # 401 불일치, 405 통과
+```
+
 ### NodePool + Machine
 
 풀 정책 1개와, 관리 노드마다 Machine 1개를 만든다(아래는 예시 — 노드 이름·MAC·용량을 자신의 값으로 바꾼다):

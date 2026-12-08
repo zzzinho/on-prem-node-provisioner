@@ -257,6 +257,8 @@ kubectl apply -f charts/onp/crds/
 
 Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초 install 때만 설치). 새 버전이 CRD 를 바꿨다면 업그레이드 뒤 직접 적용하세요. 적용하지 않으면 컨트롤러가 `unknown field` 를 기록하고 상태 머신 일부가 동작하지 않을 수 있습니다.
 
+Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용하지 않습니다. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 Argo CD 가 CRD 를 prune 하지 않습니다(CRD 가 지워지면 Machine·NodePool 도 모두 지워집니다).
+
 ## 관측성
 
 컨트롤러는 `:8080/metrics` 로 Prometheus 메트릭을 노출합니다.

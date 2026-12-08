@@ -320,6 +320,16 @@
 - **업그레이드**: CRD·RBAC 무변. `helm upgrade` 만.
 - [ ] **검증** — 실클러스터 배포와 확인(전원 사이클로 wake→Ready 2분 뒤 scale-down 타이머 시작, 바깥에서 끈 빈 노드가 `NodeLost` 로 `Off`).
 
+### M5.16 — Argo CD 배포와 CRD prune 방지 (차트 0.8.2)
+
+**왜**: 2026-12-07 검증 클러스터의 배포가 Helm 릴리스에서 Argo CD Application(automated prune·selfHeal, 차트를 Git 리비전으로 고정)으로 바뀌었다. CRD 도 Argo CD 가 sync 하므로, CRD 파일이 빠진 리비전으로 올리면 CRD 가 prune 되고 Machine·NodePool 이 모두 지워진다.
+
+- [x] **CRD 에 `argocd.argoproj.io/sync-options: Prune=false`** — Machine·NodePool 타입의 `+kubebuilder:metadata:annotations` 마커로 생성한다(재생성해도 유지). 스키마는 그대로.
+- [x] **`make manifests` 가 차트 사본까지 갱신** — `config/crd/bases` 를 `charts/onp/crds` 로 복사한다. 손 복사를 없애 두 경로가 갈라지지 않게.
+- [x] **문서** — `docs/e2e`: Argo CD 로 배포한 클러스터의 절차(버전 올리기, 머지 전 리비전 시험, 자동 동기화 끄기와 원복, 깨우지 않는 토큰 확인). README: Argo CD 면 CRD 가 prune 되지 않는다는 설명.
+- **업그레이드**: CRD 는 어노테이션만 추가, RBAC·바이너리 무변(이미지 재빌드 없음). Argo CD 로 배포한 클러스터는 `helm upgrade` 를 쓰지 않고 Application 의 `targetRevision` 을 올린다. 검증 클러스터의 Application 정의는 homeops 저장소 `platform/onp/application.yaml` 이고 상위 앱 밖이라 머지 뒤 `kubectl apply` 로 적용한다.
+- [ ] **검증** — 이 리비전으로 sync 한 뒤 두 CRD 에 어노테이션이 붙었는지 확인.
+
 ---
 
 ## Phase 2 — 운영성
