@@ -316,7 +316,7 @@
 - [x] **깨운 노드의 정착 시간** — scale-down 도 Ready 후 `readySettle`(2분) 동안은 빈 노드 타이머를 시작하지 않는다. scale-up 과 같은 상수·기준(Ready condition 의 `lastTransitionTime`, `settleRemaining`).
 - [x] **문서** — README·`docs/e2e`: `nodeRetention: Delete` 풀이면 `onp.io/managed` 를 template/Machine 라벨에도 적을 것(Node 와 함께 지워져 shutdown-agent 가 안 뜨면 다음 scale-down 이 `Failed`).
 - **동작 변화**: 깨운 노드의 자동 scale-down 이 Ready 뒤 최대 2분 늦어진다. NotReady 노드에 단 수동 drain-now 는 drain 대신 노드 손실 경로를 탄다.
-- **하지 않은 것**: power-on 이 계속 실패하는 Off Machine 이 maxNodes 자리를 차지하는 것(트레이드오프, 결정 대기). kubelet graceful shutdown 의 heartbeat 와 `kubeletSeenSince`, Off 확정의 시계 차이(실측 전).
+- **하지 않은 것**: kubelet graceful shutdown 의 heartbeat 와 `kubeletSeenSince`, Off 확정의 시계 차이(실측 전).
 - **업그레이드**: CRD·RBAC 무변. `helm upgrade` 만.
 - [ ] **검증** — 실클러스터 배포와 확인(전원 사이클로 wake→Ready 2분 뒤 scale-down 타이머 시작, 바깥에서 끈 빈 노드가 `NodeLost` 로 `Off`).
 
@@ -329,6 +329,19 @@
 - [x] **문서** — `docs/e2e`: Argo CD 로 배포한 클러스터의 절차(버전 올리기, 머지 전 리비전 시험, 자동 동기화 끄기와 원복, 깨우지 않는 토큰 확인). README: Argo CD 면 CRD 가 prune 되지 않는다는 설명.
 - **업그레이드**: CRD 는 어노테이션만 추가, RBAC·바이너리 무변(이미지 재빌드 없음). Argo CD 로 배포한 클러스터는 `helm upgrade` 를 쓰지 않고 Application 의 `targetRevision` 을 올린다. 검증 클러스터의 Application 은 상위 앱(app-of-apps) 밖이라 `targetRevision` 변경을 머지한 뒤 `kubectl apply` 로 적용한다. 절차는 `docs/e2e/README.md`.
 - [ ] **검증** — 이 리비전으로 sync 한 뒤 두 CRD 에 어노테이션이 붙었는지 확인.
+
+### M5.17 — 켜기가 계속 실패하는 Machine 의 maxNodes 자리 (차트 0.8.3)
+
+**왜**: M5.15 에서 미룬 것. power-on 요청이 에러(wol-agent 다운·도달 불가, 토큰 불일치 401, agent 의 UDP 송신 실패 502, `power.wol` 없음)로 실패하는 Machine 은 `Off`·wake-now 로 끝없이 재시도했고, wake-now 가 있는 `Off` 는 `maxNodes` 자리로 세어져 같은 풀의 멀쩡한 Machine 을 깨우지 못했다(`ScaleUpBlocked`). 자리에서 빼기만 하면 agent 가 살아날 때 두 노드가 함께 켜져 상한을 넘고, 실패 즉시 wake-now 를 지우면 응답만 실패하고 실제로 켜진 노드가 잠시 상한에서 빠진다.
+
+- [x] **재시도 한도** — 컨트롤러 플래그 `--power-on-retry-timeout`(차트 `controller.powerOnRetryTimeout`, 기본 30분). 이번 깨우기의 첫 실패부터 한도가 지나도 실패하면 `Failed`, wake-now 제거, `Ready=False`·`PowerOnSucceeded=False` reason `PowerOnTimeout`, Warning Event `PowerOnTimeout`(메시지에 마지막 에러). 한도 전에는 지금처럼 재시도하고 자리를 잡는다. `Failed` 뒤 Node 가 NotReady 면 자리가 풀리고, 실제로 켜졌으면 기존 규칙대로 센다.
+- [x] **기준 시각** — `PowerOnSucceeded=False`(reason `PowerOnFailed`)의 `lastTransitionTime`. 새 status 필드 없이. 성공·한도 초과·wake-now 철회·Node Ready(adopt 포함)에서 실패 기록을 닫아, 이전 깨우기의 실패가 다음 깨우기의 한도에 섞이지 않는다. 판정은 `power_on_failure.go` 의 `powerOnRetryExpired`.
+- [x] **재시도 간격** — 실패 뒤 에러 backoff(최대 약 16분) 대신 15초, 남은 시간이 더 짧으면 그만큼 뒤에 다시 시도해 한도 판정이 늦지 않다.
+- [x] **`ScaleUpBlocked` 메시지** — 실패 중인 깨우기로 자리를 잡은 Machine 이름을 붙인다.
+- **동작 변화**: power-on 에러 뒤 재시도가 지수 backoff 에서 15초 간격으로 바뀐다(`onp_power_on_total{result="error"}` 가 더 자주 오른다). `--power-on-retry-timeout=0` 이면 첫 실패에서 `Failed`.
+- **하지 않은 것**: provider 미등록·`CanPowerOn=false` 인 Machine(지금도 재시도 없이 wake-now 를 남겨 자리를 잡는다). `Failed` 를 일정 시간 뒤 `Off` 로 되돌리는 자동 복구(Phase 2).
+- **업그레이드**: CRD·RBAC 무변. 컨트롤러 인자 하나 추가라 `helm upgrade`(Argo CD 면 `targetRevision`)만.
+- [ ] **검증** — 실클러스터: wol-agent 를 0으로 줄이거나 토큰을 어긋나게 한 채 maxNodes=1 풀에서 깨우기 → 한도 전 `ScaleUpBlocked` 에 Machine 이름, 한도 뒤 `PowerOnTimeout` 으로 `Failed`·wake-now 제거, 같은 풀의 다른 Machine 이 깨워지는지. 한도는 시험용으로 짧게(`--power-on-retry-timeout=2m`).
 
 ---
 
