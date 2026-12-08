@@ -80,7 +80,7 @@ func newCapFixture(t *testing.T, objs ...client.Object) *capFixture {
 		Clock:               clk,
 		APIReader:           cl,
 	}
-	f.scaleUp = &ScaleUpReconciler{Client: cl, Scheme: cl.Scheme(), Recorder: f.podRec, Clock: clk, APIReader: cl}
+	f.scaleUp = &ScaleUpReconciler{Client: cl, Scheme: cl.Scheme(), Recorder: f.podRec, Clock: clk, APIReader: cl, BootTimeout: 10 * time.Minute}
 	return f
 }
 
