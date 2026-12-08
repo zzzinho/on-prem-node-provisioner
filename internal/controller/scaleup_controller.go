@@ -75,9 +75,12 @@ type ScaleUpReconciler struct {
 	// it with a fake clock. A PassiveClock is enough — cooldown is evaluated each
 	// reconcile, not scheduled.
 	Clock clock.PassiveClock
-	// APIReader reads straight from the API server. A pending pod's claims and
-	// their volumes are read through it with get alone, so the controller needs no
-	// cluster-wide list/watch on PersistentVolumes or claims. main.go wires
+	// APIReader reads straight from the API server, bypassing the informer cache.
+	// A pending pod's claims and their volumes are read through it with get alone,
+	// so the controller needs no cluster-wide list/watch on PersistentVolumes or
+	// claims. freshWakeHold also re-reads the candidate's pool, its Machines and
+	// the Nodes of Failed members through it just before a wake, since the cache
+	// may not yet show a wake or cooldown stamped a moment earlier. main.go wires
 	// mgr.GetAPIReader().
 	APIReader client.Reader
 }

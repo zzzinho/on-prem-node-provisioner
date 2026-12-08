@@ -5,33 +5,13 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
-
-// suAPIClient builds a second fake client to stand in for the API server when a
-// test needs it to disagree with the cache.
-func suAPIClient(t *testing.T, objs ...client.Object) client.Client {
-	t.Helper()
-	return fake.NewClientBuilder().
-		WithScheme(newScheme(t)).
-		WithStatusSubresource(&v1alpha1.NodePool{}).
-		WithIndex(&corev1.Pod{}, IndexPodNodeName, func(o client.Object) []string {
-			pod, ok := o.(*corev1.Pod)
-			if !ok || pod.Spec.NodeName == "" {
-				return nil
-			}
-			return []string{pod.Spec.NodeName}
-		}).
-		WithObjects(objs...).
-		Build()
-}
 
 // TestScaleUpGuardsUseFreshState: a wake another pod's reconcile has just made is
 // in the API server but not yet in the cache. The pool guards are evaluated again
@@ -71,7 +51,7 @@ func TestScaleUpGuardsUseFreshState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, cl := newScaleUpReconciler(t, record.NewFakeRecorder(16), tc.cachePool, g1.DeepCopy(), g2.DeepCopy(), pod.DeepCopy())
-			r.APIReader = suAPIClient(t, append([]client.Object{tc.apiPool, pod.DeepCopy()}, tc.apiMachines...)...)
+			r.APIReader = suFakeClient(t, append([]client.Object{tc.apiPool, pod.DeepCopy()}, tc.apiMachines...)...)
 
 			res, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "p"}})
 			if err != nil {
@@ -97,7 +77,7 @@ func TestScaleUpWakesWhenFreshStateAgrees(t *testing.T) {
 	pool := gpuPoolWithGuards(int32Ptr(1), durPtr(10*time.Minute), nil)
 	pod := pendingPod("2", "2Gi", true)
 	r, cl := newScaleUpReconciler(t, record.NewFakeRecorder(16), pool, g2, pod)
-	r.APIReader = suAPIClient(t, pool.DeepCopy(), g2.DeepCopy(), pod.DeepCopy())
+	r.APIReader = suFakeClient(t, pool.DeepCopy(), g2.DeepCopy(), pod.DeepCopy())
 
 	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "p"}}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
