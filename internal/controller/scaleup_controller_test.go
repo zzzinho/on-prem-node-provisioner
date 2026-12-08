@@ -110,9 +110,19 @@ func pendingPod(cpu, mem string, unsched bool) *corev1.Pod {
 
 func newScaleUpReconciler(t *testing.T, rec record.EventRecorder, objs ...client.Object) (*ScaleUpReconciler, client.Client) {
 	t.Helper()
-	scheme := newScheme(t)
-	cl := fake.NewClientBuilder().
-		WithScheme(scheme).
+	cl := suFakeClient(t, objs...)
+	// One fake client stands in for both the cache and the API server; a test
+	// that needs them to disagree swaps APIReader for a second client.
+	clk := clocktesting.NewFakePassiveClock(scaleUpBase)
+	return &ScaleUpReconciler{Client: cl, Scheme: cl.Scheme(), Recorder: rec, Clock: clk, APIReader: cl}, cl
+}
+
+// suFakeClient builds a fake client with the index and status subresource the
+// scale-up path relies on.
+func suFakeClient(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	return fake.NewClientBuilder().
+		WithScheme(newScheme(t)).
 		WithStatusSubresource(&v1alpha1.NodePool{}).
 		// Mirror main.go's pod index so pods still bound to a node resolve.
 		WithIndex(&corev1.Pod{}, IndexPodNodeName, func(o client.Object) []string {
@@ -124,8 +134,6 @@ func newScaleUpReconciler(t *testing.T, rec record.EventRecorder, objs ...client
 		}).
 		WithObjects(objs...).
 		Build()
-	clk := clocktesting.NewFakePassiveClock(scaleUpBase)
-	return &ScaleUpReconciler{Client: cl, Scheme: scheme, Recorder: rec, Clock: clk, APIReader: cl}, cl
 }
 
 // wokenMachines returns the names of Machines carrying the wake-now trigger.

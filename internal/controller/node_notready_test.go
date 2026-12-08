@@ -50,8 +50,7 @@ func TestScaleDownTriggerReadsNodeReadinessFresh(t *testing.T) {
 	keep := sdMachine("node-b", v1alpha1.MachineStateReady, nil)
 	pool := whenEmptyPool("edge", &after)
 	clk := clocktesting.NewFakePassiveClock(scaleDownBase.Add(time.Minute))
-	rec := record.NewFakeRecorder(8)
-	r, cl := newScaleDownReconciler(t, rec, clk, m, keep, pool, readyNode("node-a"), readyNode("node-b"))
+	r, cl := newScaleDownReconciler(t, record.NewFakeRecorder(8), clk, m, keep, pool, readyNode("node-a"), readyNode("node-b"))
 	r.APIReader = sdFakeClient(t, m.DeepCopy(), keep.DeepCopy(), pool.DeepCopy(), notReadyNode("node-a"), readyNode("node-b"))
 
 	reconcileSD(t, r, "node-a")
