@@ -343,7 +343,7 @@ make generate   # API 타입을 바꿨다면 DeepCopy 재생성
 make manifests  # CRD·RBAC 재생성
 ```
 
-설계 원칙과 코드 작성 시 지켜야 할 제약은 [`CLAUDE.md`](CLAUDE.md) 에 정리돼 있습니다.
+빌드·테스트, 생성물 갱신, 커밋 관례(DCO 서명), PR 흐름은 [`CONTRIBUTING.md`](CONTRIBUTING.md) 에 정리돼 있습니다. 보안 취약점은 [`SECURITY.md`](SECURITY.md) 의 절차로 알려 주세요.
 
 ## 라이선스
 
