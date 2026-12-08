@@ -170,7 +170,7 @@ func TestPowerOnFailingPastRetryTimeoutFreesPoolSlot(t *testing.T) {
 	if woken := wokenMachines(t, f.cl); woken["idle"] {
 		t.Fatal("idle woken while failing still retries its wake; maxNodes=1 would be exceeded if the agent recovers")
 	}
-	if events := drainEvents(f.podRec); !eventWith(events, reasonScaleUpBlocked, `"failing"`) {
+	if events := drainEvents(f.podRec); !eventWith(events, reasonScaleUpBlocked, "Machine(s) failing") {
 		t.Errorf("pod events = %q, want a %s naming Machine \"failing\" as the slot holder", events, reasonScaleUpBlocked)
 	}
 
@@ -324,6 +324,8 @@ func TestPowerOnRetryTimeoutIsJudgedOnTime(t *testing.T) {
 	}))
 	f.r.Recorder = record.NewFakeRecorder(256)
 	f.provider.powerOnErr = errAgentDown
+	// Status times are stored to the second; start on one so the 10s below is exact.
+	f.clock.SetTime(scaleUpBase)
 
 	reconcileOnce := func() reconcile.Result {
 		res, err := f.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "node-a"}})
@@ -347,5 +349,43 @@ func TestPowerOnRetryTimeoutIsJudgedOnTime(t *testing.T) {
 	reconcileOnce()
 	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateFailed {
 		t.Errorf("at the timeout: state = %q, want Failed", got)
+	}
+}
+
+// TestPowerOnRetryExpired pins which PowerOnSucceeded states count as a wake
+// that has kept failing for the whole timeout.
+func TestPowerOnRetryExpired(t *testing.T) {
+	t.Parallel()
+
+	const timeout = 30 * time.Minute
+	now := scaleUpBase
+	withCondition := func(status metav1.ConditionStatus, reason string, since time.Time) *v1alpha1.Machine {
+		m := machine(v1alpha1.MachineStateOff, nil)
+		m.Status.Conditions = []metav1.Condition{{
+			Type: v1alpha1.ConditionPowerOnSucceeded, Status: status,
+			Reason: reason, LastTransitionTime: metav1.NewTime(since),
+		}}
+		return m
+	}
+
+	tests := []struct {
+		name string
+		m    *v1alpha1.Machine
+		want bool
+	}{
+		{"no power-on yet", machine(v1alpha1.MachineStateOff, nil), false},
+		{"failing for less than the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnFailed, now.Add(-timeout+time.Second)), false},
+		{"failing for exactly the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnFailed, now.Add(-timeout)), true},
+		{"failing for longer than the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnFailed, now.Add(-2*timeout)), true},
+		{"last power-on accepted long ago", withCondition(metav1.ConditionTrue, reasonWaking, now.Add(-2*timeout)), false},
+		{"earlier wake already failed on the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnTimeout, now.Add(-2*timeout)), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := powerOnRetryExpired(tt.m, now, timeout); got != tt.want {
+				t.Errorf("powerOnRetryExpired() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

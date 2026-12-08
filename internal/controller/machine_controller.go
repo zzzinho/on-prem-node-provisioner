@@ -59,6 +59,7 @@ const bootPollInterval = 15 * time.Second
 const (
 	reasonWaking           = "Waking"
 	reasonPowerOnFailed    = "PowerOnFailed"
+	reasonPowerOnTimeout   = "PowerOnTimeout"
 	reasonReady            = "Ready"
 	reasonBootTimeout      = "BootTimeout"
 	reasonUnknownProvider  = "UnknownProvider"
@@ -253,6 +254,13 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		return r.promoteToReady(ctx, m)
 	}
 	if !wakeRequested(m) {
+		// A wake withdrawn while its power-on was failing is over; the next wake
+		// gets its own retry timeout.
+		if closePowerOnFailure(m) {
+			if err := r.Status().Update(ctx, m); err != nil {
+				return ctrl.Result{}, fmt.Errorf("clear power-on failure on machine %q: %w", m.Name, err)
+			}
+		}
 		if retryRelease {
 			return ctrl.Result{RequeueAfter: nodeReleaseRetryInterval}, nil
 		}
@@ -276,16 +284,22 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 
 	if err := provider.PowerOn(ctx, m); err != nil {
 		metrics.RecordPowerOn(m.Spec.Power.Provider, err)
-		// Agent unreachable, bad config, etc. Stay Off, warn, and let
-		// controller-runtime requeue with backoff so the next reconcile retries.
+		// Agent unreachable, bad config, etc. Stay Off and retry until the retry
+		// timeout; past it, fail so the wake stops holding a maxNodes slot.
+		log.FromContext(ctx).Error(err, "power-on failed", "machine", m.Name)
 		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonPowerOnFailed,
 			"power-on failed: %v", err)
-		setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse,
-			reasonPowerOnFailed, err.Error())
+		now := r.Clock.Now()
+		recordPowerOnFailure(m, err, now)
+		if powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
+			msg := fmt.Sprintf("power-on kept failing for %s: %v", r.PowerOnRetryTimeout, err)
+			setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse, reasonPowerOnTimeout, msg)
+			return r.failBoot(ctx, m, reasonPowerOnTimeout, msg)
+		}
 		if uerr := r.Status().Update(ctx, m); uerr != nil {
 			return ctrl.Result{}, fmt.Errorf("update machine %q after power-on failure: %w", m.Name, uerr)
 		}
-		return ctrl.Result{}, fmt.Errorf("power-on machine %q: %w", m.Name, err)
+		return ctrl.Result{RequeueAfter: r.requeueForPowerOn(m, now)}, nil
 	}
 
 	metrics.RecordPowerOn(m.Spec.Power.Provider, nil)
@@ -460,6 +474,8 @@ func markReady(m *v1alpha1.Machine) {
 	m.Status.BootStartTime = nil
 	m.Status.PowerOffTime = nil
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionTrue, reasonReady, "backing Node is Ready")
+	// The node is up, so a wake whose power-on was failing is over.
+	closePowerOnFailure(m)
 }
 
 // commitStatus applies transition to m's status and writes it. A write that
