@@ -95,12 +95,39 @@ func (f *capFixture) reconcileMachine(t *testing.T, name string) {
 	}
 }
 
-func (f *capFixture) reconcilePod(t *testing.T) {
+func (f *capFixture) reconcilePod(t *testing.T) reconcile.Result {
 	t.Helper()
-	if _, err := f.scaleUp.Reconcile(context.Background(), reconcile.Request{
+	res, err := f.scaleUp.Reconcile(context.Background(), reconcile.Request{
 		NamespacedName: client.ObjectKey{Namespace: "default", Name: "p"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("scale-up reconcile: %v", err)
+	}
+	return res
+}
+
+// setNodeReady flips a Node's Ready condition to True, as its kubelet reports
+// once the host has booted.
+func (f *capFixture) setNodeReady(t *testing.T, name string) {
+	t.Helper()
+	// The fake client serves Node status as a subresource; replace the object.
+	if err := f.cl.Delete(context.Background(), notReadyNode(name)); err != nil {
+		t.Fatalf("delete node %q: %v", name, err)
+	}
+	if err := f.cl.Create(context.Background(), readyNode(name)); err != nil {
+		t.Fatalf("create node %q: %v", name, err)
+	}
+}
+
+// failPastRetryTimeout drives a waking Machine's failing power-on past the retry
+// timeout, so it ends Failed with its wake-now gone.
+func (f *capFixture) failPastRetryTimeout(t *testing.T, name string) {
+	t.Helper()
+	f.reconcileMachine(t, name)
+	f.clock.Step(30 * time.Minute)
+	f.reconcileMachine(t, name)
+	if m := f.machine(t, name); m.Status.State != v1alpha1.MachineStateFailed || wakeRequested(m) {
+		t.Fatalf("after the retry timeout: state=%q wake-now=%v, want Failed without wake-now", m.Status.State, wakeRequested(m))
 	}
 }
 
@@ -200,6 +227,9 @@ func TestPowerOnFailingPastRetryTimeoutFreesPoolSlot(t *testing.T) {
 		t.Errorf("machine events = %q, want a Warning PowerOnTimeout", events)
 	}
 
+	// The last power-on may still have landed; the slot frees once a boot that
+	// began then would have had its boot timeout.
+	f.clock.Step(10 * time.Minute)
 	f.reconcilePod(t)
 	woken := wokenMachines(t, f.cl)
 	if !woken["idle"] || woken["failing"] {
@@ -385,6 +415,181 @@ func TestPowerOnRetryExpired(t *testing.T) {
 			t.Parallel()
 			if got := powerOnRetryExpired(tt.m, now, timeout); got != tt.want {
 				t.Errorf("powerOnRetryExpired() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestPowerOnTimeoutHoldsSlotForBootTimeout: a power-on that answered with an
+// error may still have been sent (the agent broadcast the packet and the reply
+// timed out) or the host was switched on by hand, so a Machine failed on the
+// retry timeout keeps its maxNodes slot for one boot timeout, Node Ready or not.
+// Freeing it at once would let scale-up wake another Machine and the late node
+// make two in a pool capped at one.
+func TestPowerOnTimeoutHoldsSlotForBootTimeout(t *testing.T) {
+	t.Parallel()
+
+	newFailed := func(t *testing.T) *capFixture {
+		t.Helper()
+		f := newCapFixture(t,
+			gpuPoolWithGuards(int32Ptr(1), nil, nil),
+			pendingPod("1", "1Gi", true),
+			wakingMachine("failing"),
+			notReadyNode("failing"),
+			scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+			notReadyNode("idle"),
+		)
+		f.failPastRetryTimeout(t, "failing")
+		return f
+	}
+
+	t.Run("slot frees when the boot timeout runs out, and the pod is requeued for then", func(t *testing.T) {
+		t.Parallel()
+		f := newFailed(t)
+
+		f.reconcilePod(t)
+		if wokenMachines(t, f.cl)["idle"] {
+			t.Fatal("idle woken right after failing was Failed, want the slot held for the boot timeout")
+		}
+
+		f.clock.Step(10*time.Minute - 10*time.Second)
+		res := f.reconcilePod(t)
+		if wokenMachines(t, f.cl)["idle"] {
+			t.Fatal("idle woken 10s before the boot timeout ran out")
+		}
+		if res.RequeueAfter != 10*time.Second {
+			t.Errorf("10s before the slot frees: RequeueAfter = %v, want 10s", res.RequeueAfter)
+		}
+
+		f.clock.Step(10 * time.Second)
+		f.reconcilePod(t)
+		if !wokenMachines(t, f.cl)["idle"] {
+			t.Error("idle not woken once the boot timeout ran out")
+		}
+	})
+
+	t.Run("node that comes up inside the window keeps the one slot", func(t *testing.T) {
+		t.Parallel()
+		f := newFailed(t)
+
+		f.clock.Step(5 * time.Minute)
+		f.reconcilePod(t)
+		f.setNodeReady(t, "failing")
+		f.reconcileMachine(t, "failing")
+		f.reconcilePod(t)
+		f.clock.Step(time.Hour)
+		f.reconcilePod(t)
+		if wokenMachines(t, f.cl)["idle"] {
+			t.Error("idle woken while failing's node is up, want maxNodes=1 kept")
+		}
+	})
+}
+
+// TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot: the agent comes back one
+// retry before the timeout. The wake goes on to Booting and is never failed,
+// and the other Machine is never woken in the meantime.
+func TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot(t *testing.T) {
+	t.Parallel()
+
+	f := newCapFixture(t,
+		gpuPoolWithGuards(int32Ptr(1), nil, nil),
+		pendingPod("1", "1Gi", true),
+		wakingMachine("failing"),
+		notReadyNode("failing"),
+		scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+		notReadyNode("idle"),
+	)
+	for i := 0; i < 119; i++ { // 15s retries up to 29m45s
+		f.reconcileMachine(t, "failing")
+		f.reconcilePod(t)
+		if wokenMachines(t, f.cl)["idle"] {
+			t.Fatalf("idle woken at retry %d while failing still retries", i)
+		}
+		f.clock.Step(15 * time.Second)
+	}
+	p, _ := f.machines.Registry.Get("wol")
+	p.(*fakeProvider).powerOnErr = nil
+	f.reconcileMachine(t, "failing")
+	if got := f.machine(t, "failing").Status.State; got != v1alpha1.MachineStateBooting {
+		t.Fatalf("after the agent recovered: state = %q, want Booting", got)
+	}
+	f.clock.Step(time.Minute)
+	f.reconcilePod(t)
+	if wokenMachines(t, f.cl)["idle"] {
+		t.Error("idle woken while failing is Booting")
+	}
+}
+
+// TestOffTransitionClosesPowerOnFailure: a failed power-on left on a Machine
+// that later ran (0.8.2 kept it on a Machine adopted Ready) is closed when the
+// Machine goes Off, so the next wake gets its own retry timeout instead of
+// failing on its first transient error.
+func TestOffTransitionClosesPowerOnFailure(t *testing.T) {
+	t.Parallel()
+
+	stale := []metav1.Condition{{
+		Type: v1alpha1.ConditionPowerOnSucceeded, Status: metav1.ConditionFalse,
+		Reason: reasonPowerOnFailed, Message: "old failure",
+		LastTransitionTime: metav1.NewTime(scaleUpBase.Add(-48 * time.Hour)),
+	}}
+
+	tests := []struct {
+		name string
+		// setup returns the Machine and its Node, and goOff drives it to Off.
+		setup func() (*v1alpha1.Machine, *corev1.Node)
+		goOff func(t *testing.T, f *capFixture)
+	}{
+		{
+			name: "node lost",
+			setup: func() (*v1alpha1.Machine, *corev1.Node) {
+				m := scaleMachine("m", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateReady)
+				m.Status.Conditions = append([]metav1.Condition(nil), stale...)
+				return m, notReadyNode("m")
+			},
+			goOff: func(t *testing.T, f *capFixture) {
+				f.reconcileMachine(t, "m") // anchors NotReadySince
+				f.clock.Step(2 * time.Minute)
+				f.reconcileMachine(t, "m")
+			},
+		},
+		{
+			name: "powered off by ONP",
+			setup: func() (*v1alpha1.Machine, *corev1.Node) {
+				m := scaleMachine("m", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateShuttingDown)
+				m.Status.Conditions = append([]metav1.Condition(nil), stale...)
+				start := metav1.NewTime(scaleUpBase.Add(-time.Minute))
+				m.Status.ShutdownStartTime = &start
+				node := notReadyNode("m")
+				node.Status.Conditions[0].LastTransitionTime = metav1.NewTime(scaleUpBase)
+				return m, node
+			},
+			goOff: func(t *testing.T, f *capFixture) {
+				f.reconcileMachine(t, "m")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m, node := tt.setup()
+			f := newCapFixture(t, gpuPoolWithGuards(int32Ptr(1), nil, nil), m, node)
+
+			tt.goOff(t, f)
+			got := f.machine(t, "m")
+			if got.Status.State != v1alpha1.MachineStateOff {
+				t.Fatalf("state = %q, want Off", got.Status.State)
+			}
+			if _, open := powerOnFailingSince(got); open {
+				t.Errorf("PowerOnSucceeded = %+v after going Off, want the old failure closed", condition(got, v1alpha1.ConditionPowerOnSucceeded))
+			}
+
+			got.Annotations = map[string]string{v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue}
+			if err := f.cl.Update(context.Background(), got); err != nil {
+				t.Fatalf("set wake-now: %v", err)
+			}
+			f.reconcileMachine(t, "m")
+			if got := f.machine(t, "m"); got.Status.State != v1alpha1.MachineStateOff || !wakeRequested(got) {
+				t.Errorf("first failure of the new wake: state=%q wake-now=%v, want Off with wake-now kept (retried)", got.Status.State, wakeRequested(got))
 			}
 		})
 	}
