@@ -19,7 +19,8 @@ controller:
   bootTimeout: 10m
   # How long a wake may keep failing at the power provider (wol-agent down, token
   # rejected, Machine without power.wol) before the Machine is failed. Until then
-  # it is retried and holds a maxNodes slot; past it the slot is freed.
+  # it is retried and holds a maxNodes slot; the failed Machine keeps the slot for
+  # one bootTimeout more, in case its last power-on landed. Must be above zero.
   powerOnRetryTimeout: 30m
   # How long to wait for a node to go NotReady after power-off before failing the
   # Machine (so a power-off that never lands does not poll forever).
