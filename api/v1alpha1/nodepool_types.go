@@ -193,6 +193,8 @@ type NodePoolStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=np
+// Argo CD must never prune this CRD: deleting it deletes every Machine and NodePool.
+// +kubebuilder:metadata:annotations="argocd.argoproj.io/sync-options=Prune=false"
 // +kubebuilder:printcolumn:name="Min",type=integer,JSONPath=`.spec.minNodes`
 // +kubebuilder:printcolumn:name="Max",type=integer,JSONPath=`.spec.maxNodes`
 // +kubebuilder:printcolumn:name="Total",type=integer,JSONPath=`.status.totalMachines`
