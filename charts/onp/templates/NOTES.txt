@@ -43,7 +43,7 @@ Images (pulled anonymously from {{ .Values.image.registry }}):
          cpu: "8"
          memory: 32Gi
 
-3) Trigger a wake (Phase 1 / M2 manual path) with the annotation:
+3) Trigger a manual wake with the annotation:
 
      kubectl annotate machine worker-1 onp.io/wake-now=true
 

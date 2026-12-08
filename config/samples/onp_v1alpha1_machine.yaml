@@ -18,13 +18,13 @@ spec:
   # Extra node labels used in fit simulation (e.g. to satisfy a pod nodeSelector).
   labels:
     kubernetes.io/hostname: worker-1
-  # Power-on mechanism. Phase 1 ships the wol provider.
+  # Power-on mechanism. wol is the only provider.
   power:
     provider: wol
     wol:
       macAddress: "aa:bb:cc:dd:ee:ff"
       # Subnet or limited broadcast the wake packet is sent to.
       broadcastAddress: "255.255.255.255"
-  # Power-off mechanism. Phase 1 drains then powers off via the shutdown-agent.
+  # Power-off mechanism. ONP drains the node, then the shutdown-agent powers it off.
   shutdown:
     provider: agent
