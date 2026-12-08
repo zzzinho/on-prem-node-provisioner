@@ -121,6 +121,11 @@ type MachineReconciler struct {
 	Registry *power.Registry
 	// BootTimeout is how long a Machine may stay Booting before it is failed.
 	BootTimeout time.Duration
+	// PowerOnRetryTimeout is how long an Off Machine's wake may keep failing at the
+	// provider (the command itself errors: agent down, rejected, misconfigured)
+	// before the Machine is failed. Until then the wake is retried and holds its
+	// pool's maxNodes slot; past it the slot is freed for another Machine.
+	PowerOnRetryTimeout time.Duration
 	// ShutdownTimeout is how long a Machine may stay ShuttingDown — waiting for its
 	// backing Node to go NotReady — before it is failed. It bounds the only state
 	// that otherwise polls indefinitely: if the power-off never lands (the agent

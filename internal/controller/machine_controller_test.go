@@ -161,6 +161,7 @@ func newFixture(t *testing.T, objs ...client.Object) *reconcilerFixture {
 		Scheme:              scheme,
 		Registry:            registry,
 		BootTimeout:         10 * time.Minute,
+		PowerOnRetryTimeout: 30 * time.Minute,
 		ShutdownTimeout:     5 * time.Minute,
 		NodeLossGracePeriod: time.Minute,
 		Recorder:            record.NewFakeRecorder(16),
