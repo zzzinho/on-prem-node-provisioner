@@ -8,9 +8,9 @@ import (
 // MachineSpec is the desired state of a Machine: the identity and power
 // metadata an operator supplies for one physical, ONP-managed node.
 type MachineSpec struct {
-	// NodeName is the name of the Node this Machine maps to. In Phase 1 it is
-	// always equal to metadata.name; the field is explicit so the mapping can
-	// be relaxed later without a schema change. It is immutable: every state the
+	// NodeName is the name of the Node this Machine maps to. It is expected to
+	// equal metadata.name; the field is explicit so the mapping can be relaxed
+	// without a schema change. It is immutable: every state the
 	// controller and the shutdown-agent act on (a drain, a power-off) is tied to
 	// this node, so retargeting a Machine mid-lifecycle would power off a node that
 	// was never drained. Point a Machine at another node by recreating it.
@@ -33,8 +33,7 @@ type MachineSpec struct {
 	// +kubebuilder:validation:Required
 	Power PowerSpec `json:"power"`
 
-	// Shutdown selects how this node is powered off. Phase 1 has a single
-	// provider (agent); the field carries no other options yet.
+	// Shutdown selects how this node is powered off. The only provider is agent.
 	// +optional
 	Shutdown *ShutdownSpec `json:"shutdown,omitempty"`
 }
@@ -44,7 +43,7 @@ type MachineSpec struct {
 // Provider; adding a new provider means adding a new field, not editing the
 // existing ones.
 type PowerSpec struct {
-	// Provider names the power-on mechanism. Phase 1 supports wol only.
+	// Provider names the power-on mechanism. Only wol is supported.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:Enum=wol
 	Provider string `json:"provider"`
@@ -68,15 +67,15 @@ type WoLConfig struct {
 	BroadcastAddress string `json:"broadcastAddress,omitempty"`
 }
 
-// ShutdownProviderAgent is the only Phase 1 shutdown provider: the
-// onp-shutdown-agent DaemonSet runs systemctl poweroff on the node. A hard-cut
-// power provider is a Phase 2 enum extension, not a schema break.
+// ShutdownProviderAgent is the only shutdown provider: the onp-shutdown-agent
+// DaemonSet runs systemctl poweroff on the node. Further providers (e.g. a
+// hard-cut power provider) are added as enum values, not a schema break.
 const ShutdownProviderAgent = "agent"
 
 // ShutdownSpec selects how a node is powered off. The provider field exists so
 // the union can grow (e.g. a hard-cut power provider) without a schema break.
 type ShutdownSpec struct {
-	// Provider names the shutdown mechanism. Phase 1 supports agent only.
+	// Provider names the shutdown mechanism. Only agent is supported.
 	// +kubebuilder:validation:Enum=agent
 	// +kubebuilder:default=agent
 	// +optional
