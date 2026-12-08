@@ -219,6 +219,8 @@ type NodeSnapshot struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=mc
+// Argo CD must never prune this CRD: deleting it deletes every Machine and NodePool.
+// +kubebuilder:metadata:annotations="argocd.argoproj.io/sync-options=Prune=false"
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.state`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.nodeName`
 // +kubebuilder:printcolumn:name="MAC",type=string,priority=1,JSONPath=`.spec.power.wol.macAddress`

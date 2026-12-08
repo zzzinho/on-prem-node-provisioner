@@ -7,6 +7,9 @@
 
 CONTROLLER_GEN := go tool controller-gen
 CRD_DIR := config/crd/bases
+# The chart ships its own copy of the CRDs (Helm installs charts/onp/crds/).
+# make manifests keeps it byte-identical to CRD_DIR.
+CHART_CRD_DIR := charts/onp/crds
 RBAC_DIR := config/rbac
 
 # Image coordinates: <REGISTRY>/<component>:<TAG>. TAG tracks the chart's
@@ -27,8 +30,10 @@ generate: ## Generate DeepCopy methods (zz_generated.deepcopy.go).
 	$(CONTROLLER_GEN) object paths=./api/...
 
 .PHONY: manifests
-manifests: ## Generate CRD manifests and the controller RBAC Role.
+manifests: ## Generate CRD manifests (and the chart's copy) and the controller RBAC Role.
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:dir=$(CRD_DIR)
+	rm -f $(CHART_CRD_DIR)/*.yaml
+	cp $(CRD_DIR)/*.yaml $(CHART_CRD_DIR)/
 	$(CONTROLLER_GEN) rbac:roleName=onp-controller paths=./internal/controller/... output:rbac:dir=$(RBAC_DIR)
 
 .PHONY: build
