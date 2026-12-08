@@ -1,5 +1,6 @@
 # ONP — On-Prem Node Provisioner
 
+[![CI](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
 [![API](https://img.shields.io/badge/API-onp.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
