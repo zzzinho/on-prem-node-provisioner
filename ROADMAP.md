@@ -318,7 +318,8 @@
 - **동작 변화**: 깨운 노드의 자동 scale-down 이 Ready 뒤 최대 2분 늦어진다. NotReady 노드에 단 수동 drain-now 는 drain 대신 노드 손실 경로를 탄다.
 - **하지 않은 것**: kubelet graceful shutdown 의 heartbeat 와 `kubeletSeenSince`, Off 확정의 시계 차이(실측 전).
 - **업그레이드**: CRD·RBAC 무변. `helm upgrade` 만.
-- [ ] **검증** — 실클러스터 배포와 확인(전원 사이클로 wake→Ready 2분 뒤 scale-down 타이머 시작, 바깥에서 끈 빈 노드가 `NodeLost` 로 `Off`).
+- [x] **검증 (2026-12-08, 실클러스터, 0.8.2)** — 전원 사이클 1회. `wake-now` 뒤 약 30초에 Ready. Ready 전이 15:10:22Z 의 정확히 2분 뒤인 15:12:22Z 에 빈 노드 타이머(`emptySince`) 시작, consolidateAfter 10분 뒤 15:22:22Z 에 drain, 15:23:20Z 에 `Off`, 같은 초에 Node 삭제, 이후 5분 넘게 재등록 없음. Ready 직후 Node 가 10초 동안 NotReady 였지만 노드 손실 grace 안에서 흡수됐다(drain·`Off` 없음).
+- [ ] **검증 (남음)** — 바깥에서 끈 빈 노드가 `NodeLost` 로 `Off`. 노드에서 종료 명령을 실행할 권한이 없어 실행하지 못했다.
 
 ### M5.16 — Argo CD 배포와 CRD prune 방지 (차트 0.8.2)
 
@@ -341,7 +342,7 @@
 - [x] **`ScaleUpBlocked` 메시지** — 실패 중인 깨우기로 자리를 잡은 Machine 이름을 붙인다.
 - **동작 변화**: power-on 에러 뒤 재시도가 지수 backoff 에서 15초 간격으로 바뀐다(`onp_power_on_total{result="error"}` 가 더 자주 오른다). 실패를 reconcile error 대신 예약된 재시도로 돌려주므로 `controller_runtime_reconcile_errors_total` 은 더 오르지 않는다(Event·`onp_power_on_total`·로그로 남는다). 켜기가 계속 실패하는 Machine 대신 다른 Machine 이 깨워지기까지 최대 한도 + boot timeout(기본 40분). `--power-on-retry-timeout` 이 0 이하이면 컨트롤러가 시작하지 않는다. boot timeout 으로 `Failed` 가 된 Machine 의 Ready condition `lastTransitionTime` 이 실패 시각으로 바뀐다.
 - **하지 않은 것**: boot timeout 으로 `Failed` 가 된 뒤 Node 가 늦게 Ready 가 되는 경우(같은 모양으로 상한을 넘을 수 있다. 이전부터 있던 동작이고 `failedWakeHoldUntil` 에 reason 하나를 더하면 덮인다. 결정 대기). provider 미등록·`CanPowerOn=false` 인 Machine(지금도 재시도 없이 wake-now 를 남겨 자리를 잡는다). `Failed` 를 일정 시간 뒤 `Off` 로 되돌리는 자동 복구(Phase 2).
-- **업그레이드**: CRD·RBAC 무변. 컨트롤러 인자 하나 추가라 `helm upgrade`(Argo CD 면 `targetRevision`)만.
+- **업그레이드**: CRD·RBAC 무변. 컨트롤러 인자 하나 추가라 `helm upgrade`(Argo CD 면 `targetRevision`)만. 0.8.2 는 `PowerOnSucceeded=False`(reason `PowerOnFailed`)를 켜기가 성공할 때만 지웠다. 그 condition 이 남은 `Off` Machine 에 0.8.3 의 첫 reconcile 때 wake-now 가 붙어 있으면 0.8.3 은 그것을 이번 깨우기의 실패로 읽는다. condition 의 `lastTransitionTime` 이 한도보다 오래됐고 그 켜기가 한 번 더 실패하면 한도를 기다리지 않고 곧바로 `Failed` 가 된다. 첫 reconcile 때 wake-now 가 없으면 condition 이 지워져 문제없다. 업그레이드 전에 `kubectl get machines -o json | jq -r '.items[] | select(.status.state=="Off") | .metadata.name as $n | .status.conditions // [] | to_entries[] | select(.value.type=="PowerOnSucceeded" and .value.reason=="PowerOnFailed") | "\($n) \(.key) \(.value.lastTransitionTime)"'` 로 찾는다(이름, condition 위치, 시각). 나오면 업그레이드 직전에 그 condition 을 지운다: `kubectl patch machine <이름> --subresource=status --type=json -p '[{"op":"test","path":"/status/conditions/<위치>/type","value":"PowerOnSucceeded"},{"op":"remove","path":"/status/conditions/<위치>"}]'`. 그 사이 0.8.2 가 다시 실패해 condition 을 새로 쓰면 시각이 그때라 한도는 거기서부터 센다.
 - [ ] **검증** — 실클러스터: wol-agent 를 0으로 줄이거나 토큰을 어긋나게 한 채 maxNodes=1 풀에서 깨우기 → 한도 전 `ScaleUpBlocked` 에 Machine 이름, 한도 뒤 `PowerOnTimeout` 으로 `Failed`·wake-now 제거, boot timeout 뒤 같은 풀의 다른 Machine 이 깨워지는지. 한도는 시험용으로 짧게(`--power-on-retry-timeout=2m`).
 
 ---
