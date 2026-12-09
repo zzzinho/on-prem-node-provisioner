@@ -7,21 +7,17 @@ import (
 
 // NodePoolSpec is the desired state of a NodePool: the policy that groups a set
 // of Machines (by label) and bounds how ONP scales them.
-//
-// M3.0 uses MinNodes (as a stored floor, not yet enforced) and MachineSelector
-// (to compute membership and status). The remaining fields are placeholders for
-// later milestones — they carry validation and defaults now so the schema does
-// not break when those milestones land (see CLAUDE.md "인터페이스 안정성").
 type NodePoolSpec struct {
-	// MinNodes is the floor of nodes ONP keeps powered on for this pool. M3.0
-	// only stores it; the floor is enforced in M5.
+	// MinNodes is the floor of nodes ONP keeps powered on for this pool:
+	// automatic scale-down never powers off a member that would take the pool
+	// below it.
 	// +kubebuilder:default=0
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MinNodes int32 `json:"minNodes"`
 
 	// MaxNodes caps how many nodes the pool may have powered on. A nil pointer
-	// means unbounded. Enforced in M3.3; M3.0 only stores it.
+	// means unbounded. Scale-up does not wake a member once the cap is reached.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxNodes *int32 `json:"maxNodes,omitempty"`
@@ -29,34 +25,32 @@ type NodePoolSpec struct {
 	// MachineSelector selects the Machines that belong to this pool by label.
 	// Label selection (rather than ownerReference) lets operators register
 	// Machines first and group them later with a one-line label edit; the cost
-	// is that a Machine can match two pools, which the controller surfaces as a
-	// conflict in later milestones. M3.0 uses this to compute membership.
+	// is that a Machine can match two pools, which the controller reports as a
+	// PoolConflict warning event.
 	// +kubebuilder:validation:Required
 	MachineSelector metav1.LabelSelector `json:"machineSelector"`
 
 	// Template holds the labels and taints applied to a Node once its Machine
-	// becomes Ready. Consumed in M3.2+; M3.0 only stores it.
+	// becomes Ready. Scale-up fit simulation also reads them for members that are
+	// powered off.
 	// +optional
 	Template NodePoolTemplate `json:"template,omitempty"`
 
-	// Disruption configures when ONP scales the pool down. Consumed in M4;
-	// M3.0 only stores it.
+	// Disruption configures when ONP scales the pool down.
 	// +optional
 	Disruption DisruptionSpec `json:"disruption,omitempty"`
 
-	// Cooldown rate-limits scale decisions. Consumed in M3.3/M5; M3.0 only
-	// stores it.
+	// Cooldown rate-limits scale decisions.
 	// +optional
 	Cooldown CooldownSpec `json:"cooldown,omitempty"`
 
-	// Drain configures how nodes are drained before power-off. Consumed in M4;
-	// M3.0 only stores it.
+	// Drain configures how nodes are drained before power-off.
 	// +optional
 	Drain DrainSpec `json:"drain,omitempty"`
 
 	// NodeRetention decides what happens to a member's Node object once ONP has
-	// powered the Machine off. Retain (the default) keeps it, NotReady, as every
-	// release before 0.8.0 did. Delete removes it, so a powered-off node and its
+	// powered the Machine off. Retain (the default) keeps it, NotReady. Delete
+	// removes it, so a powered-off node and its
 	// pods leave the API like a scaled-in cloud node; the kubelet registers a fresh
 	// Node on the next boot. Only a power-off ONP itself completed deletes the
 	// Node — never a node lost outside ONP, which may still be running — and a
@@ -82,7 +76,7 @@ const (
 )
 
 // NodePoolTemplate is the Node-shaping hint applied when a Machine in the pool
-// becomes Ready. It is merged with Machine.spec.labels. Consumed in M3.2+.
+// becomes Ready. It is merged with Machine.spec.labels.
 type NodePoolTemplate struct {
 	// Labels are merged onto the backing Node.
 	// +optional
@@ -93,16 +87,15 @@ type NodePoolTemplate struct {
 	Taints []corev1.Taint `json:"taints,omitempty"`
 }
 
-// ConsolidationPolicyWhenEmpty is the only Phase 1 disruption policy: a node may
-// be disrupted (drained and powered off) only once it is empty of evictable
-// workload. WhenUnderutilized is a Phase 2 enum extension, not a schema break.
+// ConsolidationPolicyWhenEmpty is the only supported disruption policy: a node
+// may be disrupted (drained and powered off) only once it is empty of evictable
+// workload. Further policies are added as enum values, not a schema break.
 const ConsolidationPolicyWhenEmpty = "WhenEmpty"
 
-// DisruptionSpec configures scale-down policy. Consumed in M4.
+// DisruptionSpec configures scale-down policy.
 type DisruptionSpec struct {
-	// ConsolidationPolicy selects when a node may be disrupted. Phase 1 supports
-	// WhenEmpty only. WhenUnderutilized is deliberately excluded from the enum
-	// until Phase 2 — adding it then is an enum extension, not a schema break.
+	// ConsolidationPolicy selects when a node may be disrupted. Only WhenEmpty is
+	// supported.
 	// +kubebuilder:validation:Enum=WhenEmpty
 	// +optional
 	ConsolidationPolicy string `json:"consolidationPolicy,omitempty"`
@@ -111,8 +104,7 @@ type DisruptionSpec struct {
 	// drains and powers it off. A nil pointer disables automatic scale-down for the
 	// pool even when consolidationPolicy is WhenEmpty: ONP will not power a node off
 	// without an explicit delay, so an operator never loses an idle node by leaving
-	// this unset (the "조용히 데이터를 잃는 기본값은 만들지 않는다" default). 0 means drain as
-	// soon as the node is observed empty.
+	// this unset. 0 means drain as soon as the node is observed empty.
 	// +optional
 	ConsolidateAfter *metav1.Duration `json:"consolidateAfter,omitempty"`
 
@@ -120,15 +112,14 @@ type DisruptionSpec struct {
 	// already powering off) at once, so a wave of idle nodes is retired one or a
 	// few at a time rather than all together. It defaults to 1: serial scale-down
 	// is the least surprising, safest behavior, and an operator opts into more
-	// disruption explicitly. A nil pointer is read as 1 by the controller so
-	// objects created before this field existed keep that safe default.
+	// disruption explicitly. A nil pointer is read as 1 by the controller.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=1
 	// +optional
 	MaxConcurrent *int32 `json:"maxConcurrent,omitempty"`
 }
 
-// CooldownSpec rate-limits scale decisions. Consumed in M3.3/M5.
+// CooldownSpec rate-limits scale decisions.
 type CooldownSpec struct {
 	// ScaleUp is the minimum interval between wake decisions.
 	// +optional
@@ -139,7 +130,7 @@ type CooldownSpec struct {
 	ScaleDown *metav1.Duration `json:"scaleDown,omitempty"`
 }
 
-// DrainSpec configures how a node is drained before power-off. Consumed in M4.
+// DrainSpec configures how a node is drained before power-off.
 type DrainSpec struct {
 	// TimeoutSeconds bounds how long a drain may run before it stops. A nil
 	// pointer means the controller default (300s).
@@ -150,10 +141,10 @@ type DrainSpec struct {
 	// Force, when true, lets the drain evict do-not-disrupt Pods, which an unforced
 	// drain skips — the explicit opt-in an operator gives to disrupt protected
 	// workloads. Eviction still goes through the Eviction API, so a
-	// PodDisruptionBudget is honored even under force; hard-deleting PDB-blocked
-	// Pods after the timeout is deliberately left to a later phase. It defaults to
-	// false: disrupting protected workloads without an explicit opt-in is exactly
-	// the "silently lose data" default ONP refuses to ship.
+	// PodDisruptionBudget is honored even under force; ONP never deletes a
+	// PDB-blocked Pod. It defaults to false: disrupting protected workloads
+	// without an explicit opt-in is the "silently lose data" default ONP refuses
+	// to ship.
 	// +optional
 	Force bool `json:"force,omitempty"`
 }

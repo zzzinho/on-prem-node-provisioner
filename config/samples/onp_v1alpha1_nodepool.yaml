@@ -5,8 +5,7 @@ kind: NodePool
 metadata:
   name: edge-pool
 spec:
-  # Floor of nodes kept powered on (enforced from M5). 0 = the pool may scale to
-  # zero when empty.
+  # Floor of nodes kept powered on. 0 = the pool may scale to zero when empty.
   minNodes: 0
   # Cap on powered-on nodes. Omit for unbounded.
   maxNodes: 5
@@ -18,7 +17,7 @@ spec:
   template:
     labels:
       onp.io/pool: edge
-  # When ONP may power a node off. Phase 1 supports WhenEmpty only.
+  # When ONP may power a node off. WhenEmpty is the only policy.
   disruption:
     consolidationPolicy: WhenEmpty
     consolidateAfter: 5m

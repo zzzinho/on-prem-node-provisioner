@@ -328,7 +328,7 @@
 - [x] **`make manifests` 가 차트 사본까지 갱신** — `config/crd/bases` 를 `charts/onp/crds` 로 복사한다. 손 복사를 없애 두 경로가 갈라지지 않게.
 - [x] **문서** — `docs/e2e`: Argo CD 로 배포한 클러스터의 절차(버전 올리기, 머지 전 리비전 시험, 자동 동기화 끄기와 원복, 깨우지 않는 토큰 확인). README: Argo CD 면 CRD 가 prune 되지 않는다는 설명.
 - **업그레이드**: CRD 는 어노테이션만 추가, RBAC·바이너리 무변(이미지 재빌드 없음). Argo CD 로 배포한 클러스터는 `helm upgrade` 를 쓰지 않고 Application 의 `targetRevision` 을 올린다. 검증 클러스터의 Application 은 상위 앱(app-of-apps) 밖이라 `targetRevision` 변경을 머지한 뒤 `kubectl apply` 로 적용한다. 절차는 `docs/e2e/README.md`.
-- [ ] **검증** — 이 리비전으로 sync 한 뒤 두 CRD 에 어노테이션이 붙었는지 확인.
+- [x] **검증** — 2026-12-08, 리비전 `ce80701`(v0.8.2)로 sync 뒤 `machines.onp.io`·`nodepools.onp.io` 모두 `Prune=false` 확인, CRD generation·워크로드 무변.
 
 ---
 
