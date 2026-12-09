@@ -161,6 +161,7 @@ func newFixture(t *testing.T, objs ...client.Object) *reconcilerFixture {
 		Scheme:              scheme,
 		Registry:            registry,
 		BootTimeout:         10 * time.Minute,
+		PowerOnRetryTimeout: 30 * time.Minute,
 		ShutdownTimeout:     5 * time.Minute,
 		NodeLossGracePeriod: time.Minute,
 		Recorder:            record.NewFakeRecorder(16),
@@ -477,13 +478,9 @@ func TestReconcileOffPowerOnErrorStaysOff(t *testing.T) {
 	}))
 	f.provider.powerOnErr = errors.New("agent unreachable")
 
-	// PowerOn error surfaces as a reconcile error (so controller-runtime
-	// requeues with backoff); call Reconcile directly to assert on it.
-	_, err := f.r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "node-a"},
-	})
-	if err == nil {
-		t.Fatal("Reconcile() err = nil, want error on power-on failure")
+	// A PowerOn error schedules a retry.
+	if res := f.reconcile(t); res.RequeueAfter <= 0 {
+		t.Fatalf("RequeueAfter = %v, want a scheduled retry after a power-on failure", res.RequeueAfter)
 	}
 
 	m := f.getMachine(t)

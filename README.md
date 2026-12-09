@@ -234,6 +234,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과�
 |---|---|---|
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | 이미지 경로. tag 가 비면 차트의 `appVersion`. |
 | `controller.bootTimeout` | `10m` | 깨운 노드가 이 안에 Ready 가 안 되면 `Failed`. 그 사이 wake 를 다시 보냅니다. |
+| `controller.powerOnRetryTimeout` | `30m` | 전원 켜기 요청 자체가 이만큼 계속 실패하면(wol-agent 다운, 토큰 불일치 등) `Failed` 로 옮깁니다. 그 전까지는 15초마다 다시 시도합니다. 마지막 요청이 실제로 닿았을 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. 0 이하이면 컨트롤러가 시작하지 않습니다. |
 | `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. |
 | `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. |
 | `controller.replicas` / `controller.leaderElect` | `1` / `false` | 여러 replica 를 쓰려면 `leaderElect: true` 도 켜야 합니다. |

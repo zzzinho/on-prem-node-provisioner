@@ -52,6 +52,7 @@ func main() {
 		probeAddr           string
 		leaderElect         bool
 		bootTimeout         time.Duration
+		powerOnRetryTimeout = positiveDuration(30 * time.Minute)
 		shutdownTimeout     time.Duration
 		nodeLossGracePeriod time.Duration
 		wolAgentEndpoint    string
@@ -62,6 +63,7 @@ func main() {
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election to ensure a single active controller.")
 	flag.StringVar(&logLevel, "log-level", "info", "Minimum log level: debug|info|warn|error.")
 	flag.DurationVar(&bootTimeout, "boot-timeout", 10*time.Minute, "How long to wait for a node to report Ready after power-on before failing.")
+	flag.Var(&powerOnRetryTimeout, "power-on-retry-timeout", "How long a wake may keep failing at the power provider (agent down, request rejected) before the Machine is failed and frees its maxNodes slot.")
 	flag.DurationVar(&shutdownTimeout, "shutdown-timeout", 5*time.Minute, "How long to wait for a node to go NotReady after power-off before failing the Machine.")
 	flag.DurationVar(&nodeLossGracePeriod, "node-loss-grace-period", time.Minute, "How long a Ready Machine's Node may stay NotReady (with no ONP drain) before the Machine falls back to Off.")
 	flag.StringVar(&wolAgentEndpoint, "wol-agent-endpoint", "http://onp-wol-agent:9119", "Base URL of the onp-wol-agent that broadcasts magic packets.")
@@ -145,6 +147,7 @@ func main() {
 		Scheme:              mgr.GetScheme(),
 		Registry:            registry,
 		BootTimeout:         bootTimeout,
+		PowerOnRetryTimeout: time.Duration(powerOnRetryTimeout),
 		ShutdownTimeout:     shutdownTimeout,
 		NodeLossGracePeriod: nodeLossGracePeriod,
 		Recorder:            mgr.GetEventRecorderFor("onp-controller"),
@@ -165,11 +168,12 @@ func main() {
 	}
 
 	if err := (&controller.ScaleUpReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("onp-controller"),
-		Clock:     clock.RealClock{},
-		APIReader: mgr.GetAPIReader(),
+		Client:      mgr.GetClient(),
+		Scheme:      mgr.GetScheme(),
+		Recorder:    mgr.GetEventRecorderFor("onp-controller"),
+		Clock:       clock.RealClock{},
+		APIReader:   mgr.GetAPIReader(),
+		BootTimeout: bootTimeout,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "unable to set up scale-up reconciler")
 		os.Exit(1)

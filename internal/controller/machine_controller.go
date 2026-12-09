@@ -59,6 +59,7 @@ const bootPollInterval = 15 * time.Second
 const (
 	reasonWaking           = "Waking"
 	reasonPowerOnFailed    = "PowerOnFailed"
+	reasonPowerOnTimeout   = "PowerOnTimeout"
 	reasonReady            = "Ready"
 	reasonBootTimeout      = "BootTimeout"
 	reasonUnknownProvider  = "UnknownProvider"
@@ -121,6 +122,11 @@ type MachineReconciler struct {
 	Registry *power.Registry
 	// BootTimeout is how long a Machine may stay Booting before it is failed.
 	BootTimeout time.Duration
+	// PowerOnRetryTimeout is how long an Off Machine's wake may keep failing at the
+	// provider (the command itself errors: agent down, rejected, misconfigured)
+	// before the Machine is failed. Until then the wake is retried and holds its
+	// pool's maxNodes slot; past it the slot is freed for another Machine.
+	PowerOnRetryTimeout time.Duration
 	// ShutdownTimeout is how long a Machine may stay ShuttingDown — waiting for its
 	// backing Node to go NotReady — before it is failed. It bounds the only state
 	// that otherwise polls indefinitely: if the power-off never lands (the agent
@@ -248,6 +254,13 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		return r.promoteToReady(ctx, m)
 	}
 	if !wakeRequested(m) {
+		// A wake withdrawn while its power-on was failing is over; the next wake
+		// gets its own retry timeout.
+		if closePowerOnFailure(m) {
+			if err := r.Status().Update(ctx, m); err != nil {
+				return ctrl.Result{}, fmt.Errorf("clear power-on failure on machine %q: %w", m.Name, err)
+			}
+		}
 		if retryRelease {
 			return ctrl.Result{RequeueAfter: nodeReleaseRetryInterval}, nil
 		}
@@ -271,16 +284,22 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 
 	if err := provider.PowerOn(ctx, m); err != nil {
 		metrics.RecordPowerOn(m.Spec.Power.Provider, err)
-		// Agent unreachable, bad config, etc. Stay Off, warn, and let
-		// controller-runtime requeue with backoff so the next reconcile retries.
+		// Agent unreachable, bad config, etc. Stay Off and retry until the retry
+		// timeout; past it, fail so the wake stops holding a maxNodes slot.
+		log.FromContext(ctx).Error(err, "power-on failed", "machine", m.Name)
 		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonPowerOnFailed,
 			"power-on failed: %v", err)
-		setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse,
-			reasonPowerOnFailed, err.Error())
+		now := r.Clock.Now()
+		recordPowerOnFailure(m, err, now)
+		if powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
+			msg := fmt.Sprintf("power-on kept failing for %s: %v", r.PowerOnRetryTimeout, err)
+			setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse, reasonPowerOnTimeout, msg)
+			return r.failBoot(ctx, m, reasonPowerOnTimeout, msg)
+		}
 		if uerr := r.Status().Update(ctx, m); uerr != nil {
 			return ctrl.Result{}, fmt.Errorf("update machine %q after power-on failure: %w", m.Name, uerr)
 		}
-		return ctrl.Result{}, fmt.Errorf("power-on machine %q: %w", m.Name, err)
+		return ctrl.Result{RequeueAfter: r.requeueForPowerOn(m, now)}, nil
 	}
 
 	metrics.RecordPowerOn(m.Spec.Power.Provider, nil)
@@ -455,6 +474,18 @@ func markReady(m *v1alpha1.Machine) {
 	m.Status.BootStartTime = nil
 	m.Status.PowerOffTime = nil
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionTrue, reasonReady, "backing Node is Ready")
+	// The node is up, so a wake whose power-on was failing is over.
+	closePowerOnFailure(m)
+}
+
+// markOff writes a move from a running state to Off into a Machine's status,
+// with reason saying how the node went down. A failed power-on recorded while it
+// ran (0.8.2 kept one on a Machine adopted Ready) is closed, so the next wake
+// gets its own retry timeout.
+func markOff(m *v1alpha1.Machine, reason, message string) {
+	m.Status.State = v1alpha1.MachineStateOff
+	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, message)
+	closePowerOnFailure(m)
 }
 
 // commitStatus applies transition to m's status and writes it. A write that
@@ -497,7 +528,17 @@ func (r *MachineReconciler) commitStatus(ctx context.Context, m *v1alpha1.Machin
 // operator resolves it — with a Ready=False condition and a Warning Event.
 func (r *MachineReconciler) failBoot(ctx context.Context, m *v1alpha1.Machine, reason, message string) (ctrl.Result, error) {
 	m.Status.State = v1alpha1.MachineStateFailed
-	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, message)
+	// Ready is usually False already; stamp it afresh so its transition time
+	// says when the Machine was failed (failedWakeHoldUntil counts from it).
+	meta.RemoveStatusCondition(&m.Status.Conditions, v1alpha1.ConditionReady)
+	meta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{
+		Type:               v1alpha1.ConditionReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: m.Generation,
+		LastTransitionTime: metav1.NewTime(r.Clock.Now()),
+		Reason:             reason,
+		Message:            message,
+	})
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("fail machine %q: %w", m.Name, err)
 	}
@@ -643,9 +684,8 @@ func (r *MachineReconciler) reconcileReadyNodeLost(ctx context.Context, m *v1alp
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
-	m.Status.State = v1alpha1.MachineStateOff
 	m.Status.NotReadySince = nil
-	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reasonNodeLost,
+	markOff(m, reasonNodeLost,
 		fmt.Sprintf("Node %q stayed NotReady for %s without an ONP drain; assuming powered off", m.Spec.NodeName, r.NodeLossGracePeriod))
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Off after node loss: %w", m.Name, err)
@@ -847,11 +887,9 @@ func (r *MachineReconciler) reconcileShuttingDown(ctx context.Context, m *v1alph
 	}
 
 	powerOff := metav1.NewTime(r.Clock.Now())
-	m.Status.State = v1alpha1.MachineStateOff
 	m.Status.ShutdownStartTime = nil
 	m.Status.PowerOffTime = &powerOff
-	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reasonPoweredOff,
-		fmt.Sprintf("Node %q is no longer Ready; power-off complete", m.Spec.NodeName))
+	markOff(m, reasonPoweredOff, fmt.Sprintf("Node %q is no longer Ready; power-off complete", m.Spec.NodeName))
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Off: %w", m.Name, err)
 	}
