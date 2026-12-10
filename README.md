@@ -337,7 +337,7 @@ API 는 `v1alpha1` 이며 호환되지 않는 변경이 있을 수 있습니다.
 이슈와 PR 을 환영합니다. 동작을 바꾸는 변경은 먼저 이슈로 의도를 나눠 주세요.
 
 ```bash
-make build      # 세 바이너리 빌드
+make build      # go build ./... (모든 패키지 컴파일 확인, 바이너리는 남기지 않음)
 make test       # 단위 테스트
 make vet
 make fmt

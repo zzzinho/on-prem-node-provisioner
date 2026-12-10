@@ -43,15 +43,65 @@ ONP 를 Argo CD Application(아래 예시는 이름 `onp`, 네임스페이스 `a
 
 Application 은 차트를 Git 리비전으로 고정하고 `wolAgent.auth.existingSecret` 을 지정한다(Argo CD 는 `lookup` 을 못 해 렌더할 때마다 새 토큰을 만든다). 아래 `<Application 매니페스트>` 는 그 Application 을 정의한 파일이다.
 
-**버전 올리기** — 이미지 3개를 push 한 뒤 `<Application 매니페스트>` 의 `targetRevision` 을 새 리비전으로 바꿔 머지하고 적용한다. Application 을 상위 앱(app-of-apps)이 관리하지 않으면 머지만으로는 반영되지 않는다.
+**wol-agent 토큰** — Secret 은 `wolAgent.auth.existingSecret` 으로 지정한 것(키 `token`, 예: `onp-wol-auth`)이다. 값을 바꾸면 controller 와 wol-agent 를 함께 재시작한다. 차트에 checksum 어노테이션이 없어 Secret 이 바뀌어도 파드가 스스로 재시작하지 않는다. 노드를 깨우지 않고 토큰이 맞는지 확인하려면 `/wake` 에 **GET** 을 보낸다. 인증을 먼저 검사하므로 불일치면 `401`, 통과면 메서드 검사에서 `405` 로 끝나고 패킷은 나가지 않는다. **POST 는 쓰지 않는다** — 실제 wake 가 될 수 있다.
 
 ```bash
-kubectl apply -f <Application 매니페스트>
+IP=$(kubectl get svc onp-wol-agent -n onp-system -o jsonpath='{.spec.clusterIP}')
+kubectl get secret onp-wol-auth -n onp-system -o jsonpath='{.data.token}' | base64 -d \
+  | sed 's/^/Authorization: Bearer /' \
+  | curl -s -o /dev/null -w '%{http_code}\n' -H @- http://$IP:9119/wake   # 401 불일치, 405 통과
+```
+
+버전 올리기와 시험 절차는 `onp` Application 을 다른 Application(상위 앱, app-of-apps)이 관리하는지에 따라 다르다. 상위 앱이 Git 에서 `<Application 매니페스트>` 를 sync 하면 [상위 앱이 Application 을 관리할 때](#상위-앱이-application-을-관리할-때)를 따른다. `<Application 매니페스트>` 를 `kubectl apply` 로 직접 적용했으면 [Application 이 단독일 때](#application-이-단독일-때)를 따른다.
+
+어느 경우든 리비전을 올리기 전에 그 리비전의 이미지 3개를 먼저 push 한다. 반영됐는지는 아래 명령으로 확인한다.
+
+```bash
 kubectl get application onp -n argocd \
   -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revisions[0]}'   # Synced Healthy <SHA>
 ```
 
-**머지 전 리비전 올려 보기** — 이미지 3개를 push 한 뒤 Application 의 리비전만 바꾸면 자동 동기화가 그 리비전을 반영한다. 확인은 위 `kubectl get application` 과 같다.
+#### 상위 앱이 Application 을 관리할 때
+
+아래 `<상위 앱>` 은 `onp` Application 을 automated prune·selfHeal 로 관리하는 상위 Application 의 이름이고, `<상위 앱 매니페스트>` 는 그 상위 앱을 정의한 파일이다.
+
+**버전 올리기** — `<Application 매니페스트>` 의 `targetRevision` 을 새 리비전(SHA)으로 바꾸는 PR 을 머지한다. 상위 앱이 `onp` Application 의 spec 을 바꾸고, `onp` 가 새 리비전으로 자동 sync 한다. 머지 뒤 `kubectl apply` 는 하지 않는다.
+
+**머지 전 리비전 올려 보기** — ONP 에 머지하기 전의 커밋을 시험할 때도 그 SHA 로 `targetRevision` 을 바꾸는 PR 을 머지한다. `onp` Application 을 `kubectl patch` 로 직접 바꾸면 상위 앱의 selfHeal 이 매니페스트 값으로 되돌린다.
+
+상위 앱의 `ignoreDifferences` 로 `onp` 의 `targetRevision` 을 무시하게 해 `kubectl patch` 로 바꾼 리비전을 남기는 방법은 쓰지 않는다. 상위 앱의 자동 동기화는 상위 앱이 OutOfSync 일 때만 돈다. 그 값을 무시하면 `targetRevision` 만 바꾼 머지가 상위 앱을 OutOfSync 로 만들지 않아 배포되지 않는다.
+
+**손으로 값을 바꾸는 시험** — 머지로 시험할 수 없을 때만 한다.
+
+> 이 절차는 아직 실클러스터에서 실행해 보지 않았다.
+>
+> 상위 앱의 자동 동기화가 꺼진 동안에는 그 상위 앱이 관리하는 다른 Application 매니페스트의 변경도 반영되지 않는다. 원복을 잊으면 상위 앱은 멈춘 채 남는다.
+
+1. 상위 앱의 자동 동기화를 끈다.
+
+   ```bash
+   kubectl patch application <상위 앱> -n argocd --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+   ```
+
+2. `onp` Application 을 바꾼다. 리비전을 바꾸는 명령과 `onp` 의 자동 동기화를 끄는 명령은 [Application 이 단독일 때](#application-이-단독일-때)의 `kubectl patch` 와 같다.
+3. 끝나면 `<상위 앱 매니페스트>` 를 다시 적용해 상위 앱의 자동 동기화를 되돌린다. 상위 앱이 `onp` Application 의 `targetRevision`·`automated` 를 매니페스트 값으로 되돌린다. 상위 앱과 `onp` 의 `SYNC STATUS` 가 모두 `Synced` 인지 확인한다.
+
+   ```bash
+   kubectl apply -f <상위 앱 매니페스트>
+   kubectl get application -n argocd
+   ```
+
+#### Application 이 단독일 때
+
+상위 앱 없이 `<Application 매니페스트>` 를 `kubectl apply` 로 직접 적용한 경우다. 매니페스트를 머지만 해서는 반영되지 않는다.
+
+**버전 올리기** — `<Application 매니페스트>` 의 `targetRevision` 을 새 리비전으로 바꿔 머지하고 적용한다.
+
+```bash
+kubectl apply -f <Application 매니페스트>
+```
+
+**머지 전 리비전 올려 보기** — Application 의 리비전만 바꾸면 자동 동기화가 그 리비전을 반영한다.
 
 ```bash
 kubectl patch application onp -n argocd --type json \
@@ -68,15 +118,6 @@ kubectl patch application onp -n argocd --type merge -p '{"spec":{"syncPolicy":{
 
 ```bash
 kubectl apply -f <Application 매니페스트>
-```
-
-**wol-agent 토큰** — Secret 은 `wolAgent.auth.existingSecret` 으로 지정한 것(키 `token`, 예: `onp-wol-auth`)이다. 값을 바꾸면 controller 와 wol-agent 를 함께 재시작한다. 차트에 checksum 어노테이션이 없어 Secret 이 바뀌어도 파드가 스스로 재시작하지 않는다. 노드를 깨우지 않고 토큰이 맞는지 확인하려면 `/wake` 에 **GET** 을 보낸다. 인증을 먼저 검사하므로 불일치면 `401`, 통과면 메서드 검사에서 `405` 로 끝나고 패킷은 나가지 않는다. **POST 는 쓰지 않는다** — 실제 wake 가 될 수 있다.
-
-```bash
-IP=$(kubectl get svc onp-wol-agent -n onp-system -o jsonpath='{.spec.clusterIP}')
-kubectl get secret onp-wol-auth -n onp-system -o jsonpath='{.data.token}' | base64 -d \
-  | sed 's/^/Authorization: Bearer /' \
-  | curl -s -o /dev/null -w '%{http_code}\n' -H @- http://$IP:9119/wake   # 401 불일치, 405 통과
 ```
 
 ### NodePool + Machine
