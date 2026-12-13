@@ -438,11 +438,11 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 | 실패 | 컨트롤러 동작 | 비고 |
 | --- | --- | --- |
-| 부트 타임아웃 (`bootTimeout` 내 Node Ready 없음) | Booting 중 폴링마다 `PowerOn` 재전송, 그래도 Ready 없으면 `Machine.status.state = Failed` + Event | `Failed` 뒤에도 boot timeout 동안은 늦게 올라올 수 있어 `maxNodes` 자리를 잡는다(0.8.4). `Failed` 이후 retry / backoff 는 Phase 2 |
+| 부트 타임아웃 (`bootTimeout` 내 Node Ready 없음) | Booting 중 폴링마다 `PowerOn` 재전송, 그래도 Ready 없으면 `Machine.status.state = Failed` + Event | `Failed` 뒤에도 boot timeout 동안은 늦게 올라올 수 있어 `maxNodes` 자리를 잡는다(0.8.4). 그 동안 막힌 파드의 `ScaleUpBlocked` 메시지에 그 Machine 이름과 자리가 풀리는 시각이 나온다(0.8.5). `Failed` 이후 retry / backoff 는 Phase 2 |
 | 매직 패킷 손실 (WoL ack 없음) | 같음 — Node Ready 신호로만 성공 판정 | provider 일반의 원칙 |
 | Drain 행 (PDB 등) | `Failed` + uncordon + Event | `force=true` opt-in 시 강제 진행 |
 | 컨트롤러 재시작 | reconcile 재개 — `Machine.status` 가 source of truth | CRD-driven 상태 머신의 이점 |
-| onp-wol-agent 도달 불가 (power-on 요청 자체가 에러) | `Off` 유지, `PowerOnFailed` Event + `PowerOnSucceeded=False`, 15초마다 재시도. 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`) + Event, wake-now 제거 (0.8.3) | 재시도 동안은 `maxNodes` 자리를 잡고, `ScaleUpBlocked` 메시지에 그 Machine 이름이 나온다. `Failed` 뒤에도 boot timeout 동안은 늦게 켜질 수 있어 자리를 잡는다 |
+| onp-wol-agent 도달 불가 (power-on 요청 자체가 에러) | `Off` 유지, `PowerOnFailed` Event + `PowerOnSucceeded=False`, 15초마다 재시도. 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`) + Event, wake-now 제거 (0.8.3) | 재시도 동안은 `maxNodes` 자리를 잡고, `ScaleUpBlocked` 메시지에 그 Machine 이름이 나온다. `Failed` 뒤에도 boot timeout 동안은 늦게 켜질 수 있어 자리를 잡고, 메시지에 이름과 자리가 풀리는 시각이 나온다(0.8.5) |
 | onp-shutdown-agent 도달 불가 / 노드가 안 꺼짐 | shutdown timeout(`--shutdown-timeout`, 기본 5분) 초과 시 `Failed` + Event(`onp_drain_failure_total{reason="shutdown_timeout"}`) | Phase 2: provider.PowerOff hard-cut fallback |
 | Ready 노드가 외부 요인으로 NotReady | grace(`--node-loss-grace-period`, 기본 1분) 후 `Off` + Event. scale-down 은 이 노드를 drain 대상으로 고르지 않고(빈 노드 타이머 해제), 수동 `drain-now` 가 있어도 drain 보다 이 경로가 먼저다. grace 안에 Node 가 돌아오면 남은 `drain-now` 로 drain 이 시작되고, `Off` 까지 가면 `drain-now` 는 지워진다(0.8.2) | scale-up 이 pending 파드로 자연 복구. flap 방지용 grace. 이미 꺼진 노드를 drain 하면 power-off 를 확인할 수 없어 shutdown timeout 후 `Failed` 로 굳는다 |
 | power-off 요청 전부터 NotReady (네트워크 단절 등) | `Off` 로 확정하지 않음 — NotReady 전이가 `shutdownStartTime` 이후여야 꺼진 증거. shutdown timeout 후 `Failed` | 켜진 채 단절된 노드를 "꺼짐" 으로 기록하지 않기 위함 |

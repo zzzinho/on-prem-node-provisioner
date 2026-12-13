@@ -351,7 +351,7 @@
 
 - [x] **같은 창** — `Failed`(reason `BootTimeout`) 시각부터 boot timeout 동안은 Node 가 NotReady 여도 자리로 센다. `PowerOnTimeout` 과 같은 규칙이라 판정 하나(`failedMidWake`)로 두 reason 을 묶었다. 막힌 파드는 창이 끝나는 시각에 다시 판단한다(0.8.3 의 `capRecheck` 그대로).
 - [x] **그 밖의 `Failed`** — `ShutdownTimeout`·`TemplateRejected` 처럼 Node 가 켜진 채 실패한 Machine 은 지금처럼 Node 가 Ready 일 때만 센다.
-- **동작 변화**: `maxNodes` 를 채운 풀에서 boot timeout 으로 실패한 Machine 대신 다른 Machine 이 깨워지기까지, Booting 이 된 때부터 boot timeout 한 번(기본 10분)이던 것이 두 번(기본 20분)이 된다. 켜기가 한도 직전까지 실패하다 받아들여진 뒤 Ready 가 안 되면 최대 한도 + boot timeout 두 번(기본 50분, 전에는 40분). `maxNodes` 가 없거나 그 자리 없이도 상한 아래인 풀은 바뀌지 않는다. 그 사이 파드에는 `ScaleUpBlocked`(상한 도달)가 나고, 메시지에 자리를 잡은 `Failed` Machine 이름은 아직 없다.
+- **동작 변화**: `maxNodes` 를 채운 풀에서 boot timeout 으로 실패한 Machine 대신 다른 Machine 이 깨워지기까지, Booting 이 된 때부터 boot timeout 한 번(기본 10분)이던 것이 두 번(기본 20분)이 된다. 켜기가 한도 직전까지 실패하다 받아들여진 뒤 Ready 가 안 되면 최대 한도 + boot timeout 두 번(기본 50분, 전에는 40분). `maxNodes` 가 없거나 그 자리 없이도 상한 아래인 풀은 바뀌지 않는다. 그 사이 파드에는 `ScaleUpBlocked`(상한 도달)가 나고, 메시지에 자리를 잡은 `Failed` Machine 이름은 아직 없다(M5.20 에서 넣었다).
 - **하지 않은 것(남는 구멍)**: 창이 지난 뒤에 올라오는 노드. 마지막 power-on 뒤 boot timeout 이 지나서야 Ready 가 되거나, 창이 지난 뒤 사람이 켠 노드다. 그 노드는 그 사이 깨운 Machine 과 합쳐 상한을 넘긴다. 넘치는 수는 그렇게 늦게 올라온 `Failed` Machine 의 수다. `Failed` 는 종료 상태라 ONP 가 그 노드를 끄지 않으므로, 운영자가 그 Machine 을 풀 때까지 넘친 채로 남을 수 있다. 창을 무기한으로 두면 죽은 Machine 하나가 풀의 scale-up 을 영원히 막으므로 받아들인 위험이다. README 트러블슈팅에 손으로 켜기 전 확인을 적었다.
 - **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`). 0.8.3 부터 boot timeout 실패도 Ready condition `lastTransitionTime` 에 실패 시각을 찍으므로, 업그레이드 시점에 이미 `Failed`(reason `BootTimeout`)인 Machine 은 그 시각부터 창을 센다. 0.8.2 이하에서 실패한 Machine 은 시각이 실패보다 이를 수 있어 창이 더 짧거나 이미 지난 것으로 읽힌다(자리를 더 오래 잡지는 않는다).
 - [ ] **검증** — 실클러스터: maxNodes=1 풀에서 WoL 을 받지 못하는 Machine(틀린 MAC 등)을 깨워 `BootTimeout` 으로 `Failed` → 창 동안 같은 풀의 다른 Machine 을 깨우지 않고 `ScaleUpBlocked`, 창이 끝나면 깨우는지. 창 안에 그 노드를 손으로 켜면 다른 Machine 을 깨우지 않는지. 시험용으로 `--boot-timeout` 을 짧게.
@@ -366,6 +366,18 @@
 - **하지 않은 것**: 이 경우는 켜기 명령을 한 번도 보내지 않아 `Failed` 뒤 boot timeout 창이 필요 없지만 그대로 둔다(자리를 더 오래 잡는 쪽으로만 틀린다). 레지스트리는 실행 중 바뀌지 않으므로 15초 재시도는 헛수고다. scale-up 이 provider 를 보고 후보를 거르는 것은 하지 않았다. 사람이 붙인 wake-now 는 그것으로 막지 못하고, 이 수정 뒤에는 scale-up 이 그런 Machine 을 한 번 골라도 다음 판단에서 다른 Machine 으로 넘어간다.
 - **업그레이드**: M5.18 과 함께 0.8.4 에 들어간다. CRD·RBAC·컨트롤러 인자 무변.
 - [ ] **검증** — 실클러스터: 지금 CRD 는 provider 를 `wol` 만 받아 이 상태를 만들 수 없다. Phase 2 에서 provider 가 늘면, 그 provider 를 등록하지 않은 컨트롤러로 깨워 `PowerOnFailed`, 한도 뒤 `Failed`, 다른 Machine 깨우기를 본다. 그 전까지는 단위 테스트(`unpowerable_provider_test.go`)가 근거다.
+
+### M5.20 — 운영자가 보는 신호 두 가지 (차트 0.8.5)
+
+**왜**: 0.8.3 실클러스터 전원 사이클(2026-12-13)에서 Machine 이 Ready 가 된 직후 `controller_runtime_reconcile_errors_total{controller="nodepool"}` 가 0 에서 1 로 올랐다. 로그는 `update status for nodepool "<풀>": ... the object has been modified`. 같은 날 0.8.4 사이클(깨우기와 끄기)에서는 오르지 않았다. 따로, M5.18 의 boot timeout 창 동안 막힌 파드의 `ScaleUpBlocked` 는 무엇이 자리를 잡았는지도 언제 풀리는지도 말하지 않았다.
+
+- [x] **NodePool status 쓰기 충돌** — `NodePoolReconciler` 는 캐시의 풀을 보고 개수가 바뀌었다고 판단한 뒤 그 resourceVersion 으로 status 전체를 Update 했다. Machine 은 Ready 를 쓰고 곧바로 wake-now 를 지운다(0.8.4 사이클 watch 에서 풀의 개수 쓰기 8ms 뒤). 그 두 번째 쓰기가 돌린 reconcile 이 방금 쓴 개수가 캐시에 닿기 전에 돌면 Update 가 Conflict 로 실패한다. 타이밍에 달려 매번 나지는 않는다. 끌 때도 같은 모양이 있다. scale-down 이 cooldown 도장을 찍고 Machine 이 Ready 를 떠나면, 개수 쓰기가 그 도장보다 늦게 캐시를 읽을 수 있다(같은 watch 에서 도장 16ms 뒤 개수 쓰기). 이제 캐시가 개수 변화를 보이면 서버의 풀을 다시 읽어 확인하고, 서버에 이미 그 개수가 있으면 쓰지도 `Membership` Event 를 내지도 않는다. 쓸 때는 `totalMachines`·`readyMachines` 만 merge patch 로 보낸다. 개수는 Machine 만으로 정해지고 `lastScaleUpTime`·`lastScaleDownTime` 은 scale-up·scale-down 이 각자 patch 하므로, 잠금 없이도 서로 지우지 않는다.
+- [x] **`ScaleUpBlocked` 메시지** — boot timeout 창 동안 자리를 잡은 `Failed` Machine(reason `BootTimeout`·`PowerOnTimeout`)의 이름과 자리가 풀리는 시각을 붙인다. 예: `pool "gpu" is at its maxNodes cap; not waking a node for this pod (Machine "slow" failed its wake and holds a slot until 2026-01-01T12:20:00Z in case its node still comes up)`. 상한 계산, 다시 판단할 시각, 메시지가 판정 하나(`failedWakeHolding`)를 쓴다. 그래서 메시지는 자리로 세지 않는 Machine 이나 지난 시각을 대지 않는다.
+- [x] **Event 가 쌓이지 않는 형태** — 남은 시간 대신 풀리는 시각(RFC3339, UTC)을 쓰고 이름을 정렬해, 창 안에서 다시 판단해도 메시지가 같다. client-go 의 Event 상관기는 메시지가 같은 반복을 Event 하나의 count 로 묶는다. 메시지가 다르면 10분 안에 9개까지 따로 만들고, 그 뒤는 `(combined from similar events)` Event 하나에 묶는다. 1분 간격 10번 보내 보면 시각은 Event 객체 1개, 남은 시간은 10개였다. 객체 단위 Warning 예산(처음 25개, 그 뒤 5분에 1개)은 메시지와 상관없이 같다.
+- **동작 변화**: 정상 흐름에서 `controller_runtime_reconcile_errors_total{controller="nodepool"}` 와 그 ERROR 로그가 오르지 않는다. 캐시가 개수 변화를 보일 때마다 NodePool GET 이 하나 는다(Machine 이 Ready 로 들고 날 때, 풀에 Machine 이 들고 날 때). `ScaleUpBlocked` 메시지가 길어지고, 켜기가 실패 중인 Machine 이름이 정렬된다.
+- **하지 않은 것**: `Failed` 로 Node 가 켜진 채 자리를 잡은 Machine(`ShutdownTimeout`·`TemplateRejected`, 창이 지난 뒤 늦게 켜진 노드)은 메시지에 넣지 않았다. 풀리는 시각이 없고, Node 가 Ready 라 `kubectl get nodes` 로 보인다. Machine status 의 Update 들은 그대로 버전 잠금을 쓴다. 전이를 읽은 상태로 정하므로 잠금이 맞다.
+- **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`). 컨트롤러는 이미 nodepools `get` 권한이 있다.
+- [ ] **검증** — 실클러스터: 전원 사이클 몇 번 동안 `controller_runtime_reconcile_errors_total{controller="nodepool"}` 가 0 으로 남고 `Membership` Event 가 개수 변화마다 한 번인지. maxNodes=1 풀에서 깨운 Machine 을 `BootTimeout` 으로 `Failed` 로 만든 뒤(틀린 MAC, 짧은 `--boot-timeout`) 막힌 파드의 `ScaleUpBlocked` 에 그 이름과 풀리는 시각이 나오고, 창 안에서 Event 가 하나로 묶이는지.
 
 ---
 
