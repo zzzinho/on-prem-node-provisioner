@@ -67,6 +67,8 @@ kubectl get application onp -n argocd \
 
 **버전 올리기** — `<Application 매니페스트>` 의 `targetRevision` 을 새 리비전(SHA)으로 바꾸는 PR 을 머지한다. 상위 앱이 `onp` Application 의 spec 을 바꾸고, `onp` 가 새 리비전으로 자동 sync 한다. 머지 뒤 `kubectl apply` 는 하지 않는다.
 
+머지가 곧바로 클러스터에 반영되지는 않는다. Argo CD 는 Git 저장소를 기본 3분 간격(120초에 최대 60초 jitter)으로 확인하므로 머지 뒤 반영까지 몇 분 걸릴 수 있다. 이 값은 `argocd-cm` 의 `timeout.reconciliation` 으로 바뀌고, webhook 을 설정하면 이 지연이 없어진다. 기다리는 동안은 위 `kubectl get application` 으로 `<SHA>` 가 바뀌었는지 본다. 참고: [Argo CD FAQ](https://argo-cd.readthedocs.io/en/stable/faq/), [Webhook](https://argo-cd.readthedocs.io/en/stable/operator-manual/webhook/).
+
 **머지 전 리비전 올려 보기** — ONP 에 머지하기 전의 커밋을 시험할 때도 그 SHA 로 `targetRevision` 을 바꾸는 PR 을 머지한다. `onp` Application 을 `kubectl patch` 로 직접 바꾸면 상위 앱의 selfHeal 이 매니페스트 값으로 되돌린다.
 
 상위 앱의 `ignoreDifferences` 로 `onp` 의 `targetRevision` 을 무시하게 해 `kubectl patch` 로 바꾼 리비전을 남기는 방법은 쓰지 않는다. 상위 앱의 자동 동기화는 상위 앱이 OutOfSync 일 때만 돈다. 그 값을 무시하면 `targetRevision` 만 바꾼 머지가 상위 앱을 OutOfSync 로 만들지 않아 배포되지 않는다.

@@ -39,7 +39,7 @@ func (f WakerFunc) Wake(mac net.HardwareAddr, broadcast string) error {
 	return f(mac, broadcast)
 }
 
-// sendWaker is the production Waker: a thin adapter over the M1 wol.Send path.
+// sendWaker is the production Waker: a thin adapter over wol.Send.
 var sendWaker Waker = WakerFunc(wol.Send)
 
 // Handler returns the /wake HTTP handler. A nil waker uses the real wol.Send;

@@ -5,8 +5,9 @@
 // up. Every reconcile recomputes state from status, the Node, and the
 // annotation, so the controller is idempotent across restarts.
 //
-// M2.2 covers the wake path only (Off -> Booting -> Ready, with a boot-timeout
-// to Failed). Drain and shutdown states are intentionally no-ops here.
+// It drives the whole lifecycle: the wake path (Off -> Booting -> Ready, with a
+// boot-timeout to Failed) and the drain path (Ready -> Draining -> ShuttingDown
+// -> Off). Failed is the only state it leaves alone: an operator resolves it.
 package controller
 
 import (

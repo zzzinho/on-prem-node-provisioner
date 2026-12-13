@@ -53,10 +53,10 @@ const reasonScaleDownBlocked = "ScaleDownBlocked"
 // (operator-set annotation) and automatic paths stay one code path.
 //
 // It is the mirror of the scale-up path: scale-up wakes a node for a pending pod;
-// scale-down powers one off once it is empty. Membership-floor (minNodes),
-// per-pool concurrency (maxConcurrent), scaleDown cooldown and the
-// onp.io/do-not-disrupt guard are M5 — this milestone is empty-detection plus the
-// consolidateAfter timer plus the drain trigger.
+// scale-down powers one off once it is empty. Besides empty-detection, the
+// consolidateAfter timer and the drain trigger, it holds a node back for the
+// minNodes floor, the maxConcurrent cap, the scaleDown cooldown and the
+// onp.io/do-not-disrupt guard.
 type ScaleDownReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme

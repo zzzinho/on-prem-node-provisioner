@@ -230,7 +230,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	// In-flight guard first: a fitting Machine is already booting (or already has
-	// wake-now set), so waking another would over-provision. M3.2 is intentionally
+	// wake-now set), so waking another would over-provision. Scale-up is intentionally
 	// one-pod-at-a-time; batching / bin-packing many pending pods is Phase 2.
 	if wakeInFlight {
 		logger.V(1).Info("wake already in flight for pod; waiting", "pod", req.NamespacedName)
@@ -698,8 +698,7 @@ func failingWakes(members []v1alpha1.Machine) []string {
 
 // isActive reports whether a Machine counts against its pool's maxNodes cap: it
 // is powered on or transitioning while on (Ready, Booting, Draining,
-// ShuttingDown), or it is Off but already triggered to wake. Draining and
-// ShuttingDown do not occur until M4, but counting them now is forward-correct.
+// ShuttingDown), or it is Off but already triggered to wake.
 func isActive(m *v1alpha1.Machine) bool {
 	switch m.Status.State {
 	case v1alpha1.MachineStateReady,
@@ -775,7 +774,7 @@ func isScaleUpCandidate(pod *corev1.Pod) bool {
 
 // SetupWithManager wires the reconciler to watch only unschedulable pending
 // Pods, so it does not reconcile every Pod in the cluster. RequeueAfter drives
-// the re-checks; no Machine watch is needed for M3.2.
+// the re-checks; no Machine watch is needed.
 func (r *ScaleUpReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.Pod{}, builder.WithPredicates(unschedulablePodPredicate())).
