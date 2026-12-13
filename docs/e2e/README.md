@@ -67,7 +67,7 @@ kubectl get application onp -n argocd \
 
 **버전 올리기** — `<Application 매니페스트>` 의 `targetRevision` 을 새 리비전(SHA)으로 바꾸는 PR 을 머지한다. 상위 앱이 `onp` Application 의 spec 을 바꾸고, `onp` 가 새 리비전으로 자동 sync 한다. 머지 뒤 `kubectl apply` 는 하지 않는다.
 
-머지가 곧바로 클러스터에 반영되지는 않는다. Argo CD 는 Git 저장소를 기본 3분 간격(120초에 최대 60초 jitter)으로 확인하므로 머지 뒤 반영까지 몇 분 걸릴 수 있다. 이 값은 `argocd-cm` 의 `timeout.reconciliation` 으로 바뀌고, webhook 을 설정하면 이 지연이 없어진다. 기다리는 동안은 위 `kubectl get application` 으로 `<SHA>` 가 바뀌었는지 본다. 참고: [Argo CD FAQ](https://argo-cd.readthedocs.io/en/stable/faq/), [Webhook](https://argo-cd.readthedocs.io/en/stable/operator-manual/webhook/).
+머지가 곧바로 클러스터에 반영되지는 않는다. Argo CD 는 Git 저장소를 기본 3분 간격(120초에 최대 60초 jitter)으로 폴링해 변경을 찾으므로, 머지 뒤 상위 앱이 변경을 알아채기까지 최대 약 3분을 기다릴 수 있다. 이 값은 `argocd-cm` 의 `timeout.reconciliation`·`timeout.reconciliation.jitter` 로 바뀐다. webhook 을 설정하면 이 폴링을 기다리는 지연을 줄일 수 있다. 다만 webhook 은 실패할 수 있어서 공식 문서는 폴링을 끄지 말라고 권한다. 이 문서의 구조는 상위 앱이 변경을 감지해 `onp` Application 의 spec 을 바꾸고, 그다음 `onp` 가 새 리비전으로 sync 하는 두 단계라서 폴링 주기 하나보다 길어질 수 있다. 2026-12-13 검증 클러스터에서 한 번 잰 값은 머지부터 새 리비전 반영까지 약 5분 30초였다. 이것은 관측이며, 두 번째 단계에 걸리는 시간은 아래 공식 문서에 나와 있지 않아 이 값의 원인은 확인하지 못했다. 기다리는 동안은 위 `kubectl get application` 으로 `<SHA>` 가 바뀌었는지 본다. 참고: [Argo CD FAQ](https://argo-cd.readthedocs.io/en/stable/faq/), [Webhook](https://argo-cd.readthedocs.io/en/stable/operator-manual/webhook/), [Automated Sync](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/).
 
 **머지 전 리비전 올려 보기** — ONP 에 머지하기 전의 커밋을 시험할 때도 그 SHA 로 `targetRevision` 을 바꾸는 PR 을 머지한다. `onp` Application 을 `kubectl patch` 로 직접 바꾸면 상위 앱의 selfHeal 이 매니페스트 값으로 되돌린다.
 

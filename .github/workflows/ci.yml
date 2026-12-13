@@ -48,6 +48,9 @@ jobs:
             exit 1
           fi
 
+      - name: README event reasons match the code
+        run: ./scripts/check-event-reasons.sh
+
   helm:
     name: Helm
     runs-on: ubuntu-latest
