@@ -280,7 +280,7 @@ kubectl describe machine worker-1
 kubectl get events --field-selector involvedObject.kind=Machine
 ```
 
-주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `PowerOnFailed`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `PoweringOff`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`.
+주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `PowerOnFailed`, `PowerOnTimeout`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `DrainRefused`, `PoweringOff`, `PowerOffSkipped`, `PowerOffFailed`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`, `NodeDeleteFailed`, `CapacityDrift`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `InvalidSelector`. 풀 크기가 바뀔 때 나는 정보성 `Membership` 만 뺐습니다. 이 목록이 코드와 맞는지는 `scripts/check-event-reasons.sh` 로 확인합니다.
 
 ## 트러블슈팅
 
