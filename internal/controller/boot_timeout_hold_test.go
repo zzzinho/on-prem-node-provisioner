@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
 
@@ -121,4 +123,35 @@ func TestBootTimeoutHoldsSlotForBootTimeout(t *testing.T) {
 			t.Error("idle not woken once the window ran out, want a dead Machine to free its slot")
 		}
 	})
+}
+
+// TestFailedOffTheWakeFreesSlotAtOnce: a Machine failed with its Node already up
+// (its power-off never landed, or the Node rejected the template) has no wake
+// that may still land, so once its Node is down it holds no maxNodes slot.
+func TestFailedOffTheWakeFreesSlotAtOnce(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []string{reasonShutdownTimeout, reasonTemplateRejected} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			failed := scaleMachine("failed", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateFailed)
+			failed.Status.Conditions = []metav1.Condition{{
+				Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+				Reason: reason, LastTransitionTime: metav1.NewTime(scaleUpBase),
+			}}
+			f := newCapFixture(t,
+				gpuPoolWithGuards(int32Ptr(1), nil, nil),
+				pendingPod("1", "1Gi", true),
+				failed,
+				notReadyNode("failed"),
+				scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+				notReadyNode("idle"),
+			)
+			f.clock.Step(time.Minute)
+			f.reconcilePod(t)
+			if !wokenMachines(t, f.cl)["idle"] {
+				t.Error("idle not woken although the only other member is Failed with its Node down")
+			}
+		})
+	}
 }
