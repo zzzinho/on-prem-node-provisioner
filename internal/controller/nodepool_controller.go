@@ -21,9 +21,9 @@ import (
 
 // NodePoolReconciler aggregates pool membership: it counts the Machines that
 // match a NodePool's machineSelector and how many of them are Ready, then
-// writes those counts to status. M3.0 is membership and aggregation only —
+// writes those counts to status. It is membership and aggregation only —
 // scale-up, candidate selection, cooldown and maxNodes enforcement live in
-// later milestones.
+// ScaleUpReconciler, and scale-down in ScaleDownReconciler.
 type NodePoolReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme

@@ -37,7 +37,7 @@ manifests: ## Generate CRD manifests (and the chart's copy) and the controller R
 	$(CONTROLLER_GEN) rbac:roleName=onp-controller paths=./internal/controller/... output:rbac:dir=$(RBAC_DIR)
 
 .PHONY: build
-build: ## Build all binaries.
+build: ## Compile all packages to check they build (no binaries are kept).
 	go build ./...
 
 .PHONY: test

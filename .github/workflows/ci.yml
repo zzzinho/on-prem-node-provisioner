@@ -40,7 +40,13 @@ jobs:
       - name: Generated manifests are up to date
         run: |
           make manifests
-          git diff --exit-code
+          # status --porcelain also lists untracked files, which diff --exit-code misses.
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::Generated files are out of date. Run 'make manifests' and commit the result."
+            git status --porcelain
+            git --no-pager diff
+            exit 1
+          fi
 
   helm:
     name: Helm
