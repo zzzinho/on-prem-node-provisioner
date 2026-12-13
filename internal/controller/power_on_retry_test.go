@@ -119,6 +119,14 @@ func (f *capFixture) setNodeReady(t *testing.T, name string) {
 	}
 }
 
+// acceptPowerOn makes the provider accept every power-on from now on, as a
+// healthy wol-agent does.
+func (f *capFixture) acceptPowerOn(t *testing.T) {
+	t.Helper()
+	p, _ := f.machines.Registry.Get("wol")
+	p.(*fakeProvider).powerOnErr = nil
+}
+
 // failPastRetryTimeout drives a waking Machine's failing power-on past the retry
 // timeout, so it ends Failed with its wake-now gone.
 func (f *capFixture) failPastRetryTimeout(t *testing.T, name string) {
@@ -507,8 +515,7 @@ func TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot(t *testing.T) {
 		}
 		f.clock.Step(15 * time.Second)
 	}
-	p, _ := f.machines.Registry.Get("wol")
-	p.(*fakeProvider).powerOnErr = nil
+	f.acceptPowerOn(t)
 	f.reconcileMachine(t, "failing")
 	if got := f.machine(t, "failing").Status.State; got != v1alpha1.MachineStateBooting {
 		t.Fatalf("after the agent recovered: state = %q, want Booting", got)

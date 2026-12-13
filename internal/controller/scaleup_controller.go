@@ -643,29 +643,30 @@ func (r *ScaleUpReconciler) countsAgainstCap(ctx context.Context, reader client.
 }
 
 // failedWakeHoldUntil reports until when a Failed Machine holds a maxNodes slot
-// with its Node NotReady, because the power-on that failed it may still have
-// powered the host on: a power-on whose reply was an error may have been sent all
-// the same (the agent broadcast the packet, then the request timed out), or the
-// host was switched on by hand. The hold lasts one boot timeout from the failure,
-// the Ready condition's transition. It reports false for a Machine failed any
-// other way.
-//
-// ponytail: a boot timeout (reasonBootTimeout) can end the same way — its node
-// Ready a moment later — and is not held yet; adding it here is the change.
+// with its Node NotReady, because it was failed while its wake may still bring
+// the host up (failedMidWake). ONP's last power-on went out just before the
+// failure, so the hold lasts one boot timeout from it, the Ready condition's
+// transition: the time a boot begun then is allowed. It reports false for a
+// Machine failed any other way.
 func failedWakeHoldUntil(m *v1alpha1.Machine, bootTimeout time.Duration) (time.Time, bool) {
 	if m.Status.State != v1alpha1.MachineStateFailed {
 		return time.Time{}, false
 	}
 	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
-	if c == nil || c.Status != metav1.ConditionFalse {
+	if c == nil || c.Status != metav1.ConditionFalse || !failedMidWake(c.Reason) {
 		return time.Time{}, false
 	}
-	switch c.Reason {
-	case reasonPowerOnTimeout:
-		return c.LastTransitionTime.Add(bootTimeout), true
-	default:
-		return time.Time{}, false
-	}
+	return c.LastTransitionTime.Add(bootTimeout), true
+}
+
+// failedMidWake reports whether a Failed Machine's Ready reason ends a wake whose
+// host may still come up. A power-on that kept answering with an error may have
+// been sent all the same (the agent broadcast the packet, then the request timed
+// out), or the host was switched on by hand (reasonPowerOnTimeout). A boot that
+// ran out of time had its power-on re-sent to the end and may be slow rather than
+// dead: a packet taken late, a long POST (reasonBootTimeout).
+func failedMidWake(reason string) bool {
+	return reason == reasonPowerOnTimeout || reason == reasonBootTimeout
 }
 
 // capRecheck returns how long to wait before judging a pool at its maxNodes cap

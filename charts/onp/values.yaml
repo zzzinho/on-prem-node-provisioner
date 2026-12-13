@@ -15,7 +15,9 @@ image:
 controller:
   name: onp-controller
   replicas: 1
-  # How long to wait for a woken node to report Ready before failing.
+  # How long to wait for a woken node to report Ready before failing. The failed
+  # Machine keeps its maxNodes slot for one bootTimeout more, in case the node is
+  # only slow.
   bootTimeout: 10m
   # How long a wake may keep failing at the power provider (wol-agent down, token
   # rejected, Machine without power.wol) before the Machine is failed. Until then
