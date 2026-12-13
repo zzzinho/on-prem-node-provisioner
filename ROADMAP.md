@@ -341,7 +341,7 @@
 - [x] **재시도 간격** — 실패 뒤 에러 backoff(최대 약 16분) 대신 15초, 남은 시간이 더 짧으면 그만큼 뒤에 다시 시도해 한도 판정이 늦지 않다.
 - [x] **`ScaleUpBlocked` 메시지** — 실패 중인 깨우기로 자리를 잡은 Machine 이름을 붙인다.
 - **동작 변화**: power-on 에러 뒤 재시도가 지수 backoff 에서 15초 간격으로 바뀐다(`onp_power_on_total{result="error"}` 가 더 자주 오른다). 실패를 reconcile error 대신 예약된 재시도로 돌려주므로 `controller_runtime_reconcile_errors_total` 은 더 오르지 않는다(Event·`onp_power_on_total`·로그로 남는다). 켜기가 계속 실패하는 Machine 대신 다른 Machine 이 깨워지기까지 최대 한도 + boot timeout(기본 40분). `--power-on-retry-timeout` 이 0 이하이면 컨트롤러가 시작하지 않는다. boot timeout 으로 `Failed` 가 된 Machine 의 Ready condition `lastTransitionTime` 이 실패 시각으로 바뀐다.
-- **하지 않은 것**: boot timeout 으로 `Failed` 가 된 뒤 Node 가 늦게 Ready 가 되는 경우(같은 모양으로 상한을 넘을 수 있었다. M5.18 에서 같은 창을 두어 닫았다). provider 미등록·`CanPowerOn=false` 인 Machine(지금도 재시도 없이 wake-now 를 남겨 자리를 잡는다). `Failed` 를 일정 시간 뒤 `Off` 로 되돌리는 자동 복구(Phase 2).
+- **하지 않은 것**: boot timeout 으로 `Failed` 가 된 뒤 Node 가 늦게 Ready 가 되는 경우(같은 모양으로 상한을 넘을 수 있었다. M5.18 에서 같은 창을 두어 닫았다). provider 미등록·`CanPowerOn=false` 인 Machine(재시도 없이 wake-now 를 남겨 자리를 잡았다. M5.19 에서 같은 한도에 태워 닫았다). `Failed` 를 일정 시간 뒤 `Off` 로 되돌리는 자동 복구(Phase 2).
 - **업그레이드**: CRD·RBAC 무변. 컨트롤러 인자 하나 추가라 `helm upgrade`(Argo CD 면 `targetRevision`)만. 0.8.2 는 `PowerOnSucceeded=False`(reason `PowerOnFailed`)를 켜기가 성공할 때만 지웠다. 그 condition 이 남은 `Off` Machine 에 0.8.3 의 첫 reconcile 때 wake-now 가 붙어 있으면 0.8.3 은 그것을 이번 깨우기의 실패로 읽는다. condition 의 `lastTransitionTime` 이 한도보다 오래됐고 그 켜기가 한 번 더 실패하면 한도를 기다리지 않고 곧바로 `Failed` 가 된다. 첫 reconcile 때 wake-now 가 없으면 condition 이 지워져 문제없다. 업그레이드 전에 `kubectl get machines -o json | jq -r '.items[] | select(.status.state=="Off") | .metadata.name as $n | .status.conditions // [] | to_entries[] | select(.value.type=="PowerOnSucceeded" and .value.reason=="PowerOnFailed") | "\($n) \(.key) \(.value.lastTransitionTime)"'` 로 찾는다(이름, condition 위치, 시각). 나오면 업그레이드 직전에 그 condition 을 지운다: `kubectl patch machine <이름> --subresource=status --type=json -p '[{"op":"test","path":"/status/conditions/<위치>/type","value":"PowerOnSucceeded"},{"op":"remove","path":"/status/conditions/<위치>"}]'`. 그 사이 0.8.2 가 다시 실패해 condition 을 새로 쓰면 시각이 그때라 한도는 거기서부터 센다.
 - [ ] **검증** — 실클러스터: wol-agent 를 0으로 줄이거나 토큰을 어긋나게 한 채 maxNodes=1 풀에서 깨우기 → 한도 전 `ScaleUpBlocked` 에 Machine 이름, 한도 뒤 `PowerOnTimeout` 으로 `Failed`·wake-now 제거, boot timeout 뒤 같은 풀의 다른 Machine 이 깨워지는지. 한도는 시험용으로 짧게(`--power-on-retry-timeout=2m`).
 
@@ -355,6 +355,17 @@
 - **하지 않은 것(남는 구멍)**: 창이 지난 뒤에 올라오는 노드. 마지막 power-on 뒤 boot timeout 이 지나서야 Ready 가 되거나, 창이 지난 뒤 사람이 켠 노드다. 그 노드는 그 사이 깨운 Machine 과 합쳐 상한을 넘긴다. 넘치는 수는 그렇게 늦게 올라온 `Failed` Machine 의 수다. `Failed` 는 종료 상태라 ONP 가 그 노드를 끄지 않으므로, 운영자가 그 Machine 을 풀 때까지 넘친 채로 남을 수 있다. 창을 무기한으로 두면 죽은 Machine 하나가 풀의 scale-up 을 영원히 막으므로 받아들인 위험이다. README 트러블슈팅에 손으로 켜기 전 확인을 적었다.
 - **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`). 0.8.3 부터 boot timeout 실패도 Ready condition `lastTransitionTime` 에 실패 시각을 찍으므로, 업그레이드 시점에 이미 `Failed`(reason `BootTimeout`)인 Machine 은 그 시각부터 창을 센다. 0.8.2 이하에서 실패한 Machine 은 시각이 실패보다 이를 수 있어 창이 더 짧거나 이미 지난 것으로 읽힌다(자리를 더 오래 잡지는 않는다).
 - [ ] **검증** — 실클러스터: maxNodes=1 풀에서 WoL 을 받지 못하는 Machine(틀린 MAC 등)을 깨워 `BootTimeout` 으로 `Failed` → 창 동안 같은 풀의 다른 Machine 을 깨우지 않고 `ScaleUpBlocked`, 창이 끝나면 깨우는지. 창 안에 그 노드를 손으로 켜면 다른 Machine 을 깨우지 않는지. 시험용으로 `--boot-timeout` 을 짧게.
+
+### M5.19 — 켤 수 없는 provider 의 깨우기 (차트 0.8.4)
+
+**왜**: M5.17 에서 남긴 것. provider 가 컨트롤러에 등록되지 않았거나 `CanPowerOn` 이 false 인 Machine 에 wake-now 가 붙으면, 컨트롤러는 Warning Event(`UnknownProvider`, `CannotPowerOn`) 하나만 내고 상태를 바꾸지도 다시 보지도 않았다. 그 Machine 은 `Off`·wake-now 로 남아 `maxNodes` 자리를 쥐었다. `PowerOnSucceeded=False` 가 없어 scale-up 은 그것을 진행 중인 깨우기로 읽었고, 그 Machine 이 들어맞는 파드에는 어느 풀의 Machine 도 깨우지 않았다. 재시도 한도도 닿지 않아 사람이 wake-now 를 지울 때까지 그대로였다. CRD 가 provider 를 `wol` 로만 받아 지금은 닿지 않는 경로지만, Phase 2 에서 provider 가 늘면 살아난다.
+
+- [x] **같은 실패 경로** — 등록 안 된 provider 와 `CanPowerOn=false` 를 power-on 에러로 돌려주는 판정 하나(`powerOn`)를 두고, `Off` 의 켜기와 Booting 중 재전송이 함께 쓴다. 그래서 다른 켜기 실패처럼 `PowerOnSucceeded=False`(reason `PowerOnFailed`), 15초 재시도, 한도 뒤 `Failed`(reason `PowerOnTimeout`)·wake-now 제거, 그 뒤 boot timeout 동안 자리 유지를 따른다.
+- [x] **곧바로 `Failed` 로 보내지 않음** — 등록은 다음 롤아웃에 바뀔 수 있다(롤백, 이미지보다 먼저 올라간 CRD). `Failed` 는 사람이 푸는 종료 상태라, 일시 어긋남을 영구 실패로 만들지 않도록 M5.17 의 한도를 그대로 쓴다.
+- **동작 변화**: Warning Event reason `UnknownProvider`·`CannotPowerOn` 이 없어지고 `PowerOnFailed` 가 난다(메시지 `power-on failed: no power provider registered for "<이름>"` 또는 `power-on failed: provider "<이름>" cannot power on`). 첫 시도부터 `PowerOnSucceeded=False` 가 남고 `onp_power_on_total{result="error"}` 가 재시도마다 오른다. 그 Machine 이 들어맞는 파드는 같은 풀이나 다른 풀의 다른 Machine 이 곧바로 받는다. `maxNodes` 를 채운 풀에서는 `ScaleUpBlocked` 메시지에 그 Machine 이름이 나오고, 다른 Machine 이 깨워지기까지 한도 + boot timeout(기본 40분)이 걸린다. Booting 중에 provider 가 사라진 Machine 도 재전송마다 error 로 센다(전에는 세지 않았다).
+- **하지 않은 것**: 이 경우는 켜기 명령을 한 번도 보내지 않아 `Failed` 뒤 boot timeout 창이 필요 없지만 그대로 둔다(자리를 더 오래 잡는 쪽으로만 틀린다). 레지스트리는 실행 중 바뀌지 않으므로 15초 재시도는 헛수고다. scale-up 이 provider 를 보고 후보를 거르는 것은 하지 않았다. 사람이 붙인 wake-now 는 그것으로 막지 못하고, 이 수정 뒤에는 scale-up 이 그런 Machine 을 한 번 골라도 다음 판단에서 다른 Machine 으로 넘어간다.
+- **업그레이드**: M5.18 과 함께 0.8.4 에 들어간다. CRD·RBAC·컨트롤러 인자 무변.
+- [ ] **검증** — 실클러스터: 지금 CRD 는 provider 를 `wol` 만 받아 이 상태를 만들 수 없다. Phase 2 에서 provider 가 늘면, 그 provider 를 등록하지 않은 컨트롤러로 깨워 `PowerOnFailed`, 한도 뒤 `Failed`, 다른 Machine 깨우기를 본다. 그 전까지는 단위 테스트(`unpowerable_provider_test.go`)가 근거다.
 
 ---
 
