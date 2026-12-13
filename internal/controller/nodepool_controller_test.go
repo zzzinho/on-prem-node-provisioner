@@ -4,12 +4,14 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
@@ -152,6 +154,119 @@ func TestPoolsForMachineMatchesByLabel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lagNodePoolCache returns cl with Gets of the NodePool named like stale served
+// from stale, as the informer cache serves an object until the watch delivers
+// its latest write. Other reads and every write go to the API.
+func lagNodePoolCache(cl client.Client, stale *v1alpha1.NodePool) client.Client {
+	return interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if pool, ok := obj.(*v1alpha1.NodePool); ok && key.Name == stale.Name {
+				stale.DeepCopyInto(pool)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+}
+
+// membershipEvents returns the Membership Events the reconciler recorded.
+func membershipEvents(r *NodePoolReconciler) []string {
+	var out []string
+	for _, e := range drainEvents(r.Recorder.(*record.FakeRecorder)) {
+		if strings.Contains(e, "Membership") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// TestNodePoolMembershipWithLaggingCache: the pool's cached copy is behind the
+// API server when its reconcile runs, as it was on a real cluster right after a
+// Machine went Ready. The reconcile succeeds, the counts match the Machines,
+// the cooldown stamps other controllers wrote stay, and Membership is reported
+// once per change.
+func TestNodePoolMembershipWithLaggingCache(t *testing.T) {
+	t.Parallel()
+
+	gpu := map[string]string{"onp.io/pool": "gpu"}
+	stamp := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+
+	get := func(t *testing.T, cl client.Client) *v1alpha1.NodePool {
+		t.Helper()
+		var pool v1alpha1.NodePool
+		if err := cl.Get(context.Background(), client.ObjectKey{Name: "gpu"}, &pool); err != nil {
+			t.Fatalf("get nodepool: %v", err)
+		}
+		return &pool
+	}
+	reconcileOnce := func(r *NodePoolReconciler) error {
+		_, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "gpu"}})
+		return err
+	}
+
+	t.Run("its own count write not cached yet", func(t *testing.T) {
+		t.Parallel()
+		pool := gpuPool()
+		pool.Status = v1alpha1.NodePoolStatus{TotalMachines: 1, ReadyMachines: 0, LastScaleUpTime: &stamp}
+		r, cl := newPoolReconciler(t, pool, poolMachine("g1", gpu, v1alpha1.MachineStateReady))
+		stale := get(t, cl)
+
+		// The Machine went Ready: the reconcile counts it and writes the pool.
+		if err := reconcileOnce(r); err != nil {
+			t.Fatalf("first Reconcile() error = %v", err)
+		}
+		// The Machine's next write (its wake-now removal) reconciles the pool
+		// again before the watch has brought that write into the cache.
+		r.Client = lagNodePoolCache(cl, stale)
+		if err := reconcileOnce(r); err != nil {
+			t.Errorf("Reconcile() on a lagging cache error = %v, want nil", err)
+		}
+
+		got := get(t, cl)
+		if got.Status.TotalMachines != 1 || got.Status.ReadyMachines != 1 {
+			t.Errorf("counts = %d total, %d ready, want 1, 1", got.Status.TotalMachines, got.Status.ReadyMachines)
+		}
+		if got.Status.LastScaleUpTime == nil || !got.Status.LastScaleUpTime.Equal(&stamp) {
+			t.Errorf("lastScaleUpTime = %v, want %v kept", got.Status.LastScaleUpTime, stamp)
+		}
+		if events := membershipEvents(r); len(events) != 1 {
+			t.Errorf("Membership events = %q, want one for the one change", events)
+		}
+	})
+
+	t.Run("a cooldown stamp not cached yet", func(t *testing.T) {
+		t.Parallel()
+		pool := gpuPool()
+		pool.Status = v1alpha1.NodePoolStatus{TotalMachines: 1, ReadyMachines: 1}
+		r, cl := newPoolReconciler(t, pool, poolMachine("g1", gpu, v1alpha1.MachineStateDraining))
+		stale := get(t, cl)
+
+		// Scale-down stamps the pool's cooldown and starts the drain; the Machine
+		// leaves Ready before the watch has brought the stamp into the cache.
+		stamped := get(t, cl)
+		orig := stamped.DeepCopy()
+		stamped.Status.LastScaleDownTime = &stamp
+		if err := cl.Status().Patch(context.Background(), stamped, client.MergeFrom(orig)); err != nil {
+			t.Fatalf("stamp scale-down: %v", err)
+		}
+		r.Client = lagNodePoolCache(cl, stale)
+		if err := reconcileOnce(r); err != nil {
+			t.Errorf("Reconcile() on a lagging cache error = %v, want nil", err)
+		}
+
+		got := get(t, cl)
+		if got.Status.TotalMachines != 1 || got.Status.ReadyMachines != 0 {
+			t.Errorf("counts = %d total, %d ready, want 1, 0", got.Status.TotalMachines, got.Status.ReadyMachines)
+		}
+		if got.Status.LastScaleDownTime == nil || !got.Status.LastScaleDownTime.Equal(&stamp) {
+			t.Errorf("lastScaleDownTime = %v, want %v kept", got.Status.LastScaleDownTime, stamp)
+		}
+		if events := membershipEvents(r); len(events) != 1 || !strings.Contains(events[0], "1 machines, 0 ready") {
+			t.Errorf("Membership events = %q, want one reporting 1 machines, 0 ready", events)
+		}
+	})
 }
 
 // TestNodePoolInvalidSelectorReportsEvent: a malformed machineSelector is
