@@ -236,7 +236,13 @@ func TestPowerOnFailingPastRetryTimeoutFreesPoolSlot(t *testing.T) {
 	}
 
 	// The last power-on may still have landed; the slot frees once a boot that
-	// began then would have had its boot timeout.
+	// began then would have had its boot timeout, and the pod is told so.
+	drainEvents(f.podRec)
+	f.reconcilePod(t)
+	frees := scaleUpBase.Add(40 * time.Minute).Format(time.RFC3339)
+	if events := drainEvents(f.podRec); !eventWith(events, reasonScaleUpBlocked, `"failing"`, frees) {
+		t.Errorf("pod events = %q, want a %s naming Machine \"failing\" and %s", events, reasonScaleUpBlocked, frees)
+	}
 	f.clock.Step(10 * time.Minute)
 	f.reconcilePod(t)
 	woken := wokenMachines(t, f.cl)

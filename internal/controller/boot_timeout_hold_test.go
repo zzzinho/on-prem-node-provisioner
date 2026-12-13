@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,52 @@ func (f *capFixture) readyNodes(t *testing.T, names ...string) int {
 	return n
 }
 
+// newFailedBoot returns a pool capped at one node whose member "slow" was woken
+// at scaleUpBase and failed with BootTimeout ten minutes later, its Node still
+// NotReady, and a pending pod that the Off member "idle" would fit.
+func newFailedBoot(t *testing.T) *capFixture {
+	t.Helper()
+	f := newCapFixture(t,
+		gpuPoolWithGuards(int32Ptr(1), nil, nil),
+		pendingPod("1", "1Gi", true),
+		wakingMachine("slow"),
+		notReadyNode("slow"),
+		scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+		notReadyNode("idle"),
+	)
+	f.acceptPowerOn(t)
+	for i := 0; i < 40; i++ { // 15s polls through the 10m boot timeout
+		f.reconcileMachine(t, "slow")
+		f.reconcilePod(t)
+		f.clock.Step(15 * time.Second)
+	}
+	if wokenMachines(t, f.cl)["idle"] {
+		t.Fatal("idle woken while slow was Booting")
+	}
+	f.reconcileMachine(t, "slow")
+	m := f.machine(t, "slow")
+	if m.Status.State != v1alpha1.MachineStateFailed {
+		t.Fatalf("after the boot timeout: state = %q, want %q", m.Status.State, v1alpha1.MachineStateFailed)
+	}
+	if ready := condition(m, v1alpha1.ConditionReady); ready == nil || ready.Reason != reasonBootTimeout {
+		t.Fatalf("Ready condition = %+v, want reason %s", ready, reasonBootTimeout)
+	}
+	drainEvents(f.podRec)
+	return f
+}
+
+// blockedMessages returns the messages of the ScaleUpBlocked Events recorded on
+// the pod since the last call.
+func (f *capFixture) blockedMessages() []string {
+	var out []string
+	for _, e := range drainEvents(f.podRec) {
+		if strings.Contains(e, reasonScaleUpBlocked) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // TestBootTimeoutHoldsSlotForBootTimeout follows a wake whose Node is not Ready
 // within the boot timeout, in a pool capped at one node. ONP re-sent the power-on
 // until the end, so the host may only be slow; the Failed Machine keeps its slot
@@ -47,39 +94,9 @@ func (f *capFixture) readyNodes(t *testing.T, names ...string) int {
 func TestBootTimeoutHoldsSlotForBootTimeout(t *testing.T) {
 	t.Parallel()
 
-	newFailed := func(t *testing.T) *capFixture {
-		t.Helper()
-		f := newCapFixture(t,
-			gpuPoolWithGuards(int32Ptr(1), nil, nil),
-			pendingPod("1", "1Gi", true),
-			wakingMachine("slow"),
-			notReadyNode("slow"),
-			scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
-			notReadyNode("idle"),
-		)
-		f.acceptPowerOn(t)
-		for i := 0; i < 40; i++ { // 15s polls through the 10m boot timeout
-			f.reconcileMachine(t, "slow")
-			f.reconcilePod(t)
-			f.clock.Step(15 * time.Second)
-		}
-		if wokenMachines(t, f.cl)["idle"] {
-			t.Fatal("idle woken while slow was Booting")
-		}
-		f.reconcileMachine(t, "slow")
-		m := f.machine(t, "slow")
-		if m.Status.State != v1alpha1.MachineStateFailed {
-			t.Fatalf("after the boot timeout: state = %q, want %q", m.Status.State, v1alpha1.MachineStateFailed)
-		}
-		if ready := condition(m, v1alpha1.ConditionReady); ready == nil || ready.Reason != reasonBootTimeout {
-			t.Fatalf("Ready condition = %+v, want reason %s", ready, reasonBootTimeout)
-		}
-		return f
-	}
-
 	t.Run("node that comes up late inside the window stays the only one", func(t *testing.T) {
 		t.Parallel()
-		f := newFailed(t)
+		f := newFailedBoot(t)
 
 		f.reconcilePod(t)
 		f.bootIfWoken(t, "idle")
@@ -101,7 +118,7 @@ func TestBootTimeoutHoldsSlotForBootTimeout(t *testing.T) {
 
 	t.Run("slot frees when the window runs out, and the pod is requeued for then", func(t *testing.T) {
 		t.Parallel()
-		f := newFailed(t)
+		f := newFailedBoot(t)
 
 		f.reconcilePod(t)
 		if wokenMachines(t, f.cl)["idle"] {
@@ -154,4 +171,57 @@ func TestFailedOffTheWakeFreesSlotAtOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScaleUpBlockedNamesFailedWakeHold: a pod held back by a pool at its
+// maxNodes cap is told which Failed Machine holds the slot and when the slot
+// frees, and the message gives the answer the cap count gives.
+func TestScaleUpBlockedNamesFailedWakeHold(t *testing.T) {
+	t.Parallel()
+
+	// slow failed ten minutes after its wake and holds its slot one boot timeout.
+	frees := scaleUpBase.Add(20 * time.Minute).Format(time.RFC3339)
+
+	t.Run("names the Machine and when its slot frees", func(t *testing.T) {
+		t.Parallel()
+		f := newFailedBoot(t)
+
+		f.reconcilePod(t)
+		msgs := f.blockedMessages()
+		if len(msgs) != 1 || !strings.Contains(msgs[0], `"slow"`) || !strings.Contains(msgs[0], frees) {
+			t.Errorf("ScaleUpBlocked = %q, want one naming Machine \"slow\" and %s", msgs, frees)
+		}
+	})
+
+	t.Run("same message on each re-check inside the window", func(t *testing.T) {
+		t.Parallel()
+		f := newFailedBoot(t)
+
+		f.reconcilePod(t)
+		f.clock.Step(time.Minute)
+		f.reconcilePod(t)
+		// The recorder folds an Event that repeats its message into one Event; a
+		// message that changed on each re-check would be recorded anew each time.
+		if msgs := f.blockedMessages(); len(msgs) != 2 || msgs[0] != msgs[1] {
+			t.Errorf("ScaleUpBlocked a minute apart = %q, want the same message twice", msgs)
+		}
+	})
+
+	t.Run("a hold that has run out is not named", func(t *testing.T) {
+		t.Parallel()
+		f := newFailedBoot(t)
+
+		// The window ends, then the node comes up late: slow now takes the slot as
+		// a running node, with no hold left to free.
+		f.clock.Step(10 * time.Minute)
+		f.setNodeReady(t, "slow")
+		f.reconcilePod(t)
+		msgs := f.blockedMessages()
+		if len(msgs) != 1 {
+			t.Fatalf("ScaleUpBlocked = %q, want one: slow's running node fills the cap", msgs)
+		}
+		if strings.Contains(msgs[0], frees) {
+			t.Errorf("ScaleUpBlocked = %q, names a hold that ran out at %s", msgs[0], frees)
+		}
+	})
 }

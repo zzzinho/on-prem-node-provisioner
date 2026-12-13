@@ -28,6 +28,11 @@ type NodePoolReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// APIReader reads straight from the API server. A count change seen on the
+	// cached pool is confirmed on the server's copy before it is written, since
+	// the cache may not yet show this reconciler's own write of a moment ago.
+	// main.go wires mgr.GetAPIReader().
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=onp.io,resources=nodepools,verbs=get;list;watch
@@ -66,9 +71,25 @@ func (r *NodePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
+	// A Machine's writes come in bursts (Ready, then its wake-now removal), so the
+	// next reconcile can run before the cache shows the count written by this
+	// one. Judge the change on the server's copy, so it is written and reported
+	// once. A fresh object, since decoding into the cached one would keep any
+	// field the server's copy omits.
+	pool = v1alpha1.NodePool{}
+	if err := r.APIReader.Get(ctx, req.NamespacedName, &pool); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if pool.Status.TotalMachines == total && pool.Status.ReadyMachines == ready {
+		return ctrl.Result{}, nil
+	}
+	// Patch only the counts. Scale-up and scale-down stamp their cooldown
+	// anchors on this status with patches of their own, and the counts depend on
+	// the Machines alone, so this write needs no lock on the pool's version.
+	patch := client.MergeFrom(pool.DeepCopy())
 	pool.Status.TotalMachines = total
 	pool.Status.ReadyMachines = ready
-	if err := r.Status().Update(ctx, &pool); err != nil {
+	if err := r.Status().Patch(ctx, &pool, patch); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update status for nodepool %q: %w", pool.Name, err)
 	}
 	// Surface the membership change as an Event so an operator can follow a pool's
