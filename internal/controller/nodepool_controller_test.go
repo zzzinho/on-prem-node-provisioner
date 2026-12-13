@@ -52,9 +52,10 @@ func newPoolReconciler(t *testing.T, objs ...client.Object) (*NodePoolReconciler
 		WithObjects(objs...).
 		Build()
 	return &NodePoolReconciler{
-		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(16),
+		Client:    cl,
+		Scheme:    scheme,
+		Recorder:  record.NewFakeRecorder(16),
+		APIReader: cl,
 	}, cl
 }
 

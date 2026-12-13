@@ -340,8 +340,8 @@ type wakeCandidate struct {
 // stampScaleUp records that ONP just woke a Machine in this pool by writing
 // status.LastScaleUpTime, the anchor for cooldown.scaleUp. It uses a MergeFrom
 // status patch so it sends only that one field: NodePoolReconciler also patches
-// this status (TotalMachines/ReadyMachines/Conditions) with a MergeFrom patch,
-// and two field-scoped merge patches do not clobber each other.
+// this status (TotalMachines/ReadyMachines) with a MergeFrom patch, and two
+// field-scoped merge patches do not clobber each other.
 func (r *ScaleUpReconciler) stampScaleUp(ctx context.Context, pool *v1alpha1.NodePool) error {
 	orig := pool.DeepCopy()
 	now := metav1.NewTime(r.Clock.Now())
