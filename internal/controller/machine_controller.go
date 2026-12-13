@@ -63,8 +63,6 @@ const (
 	reasonPowerOnTimeout   = "PowerOnTimeout"
 	reasonReady            = "Ready"
 	reasonBootTimeout      = "BootTimeout"
-	reasonUnknownProvider  = "UnknownProvider"
-	reasonCannotPowerOn    = "CannotPowerOn"
 	reasonPoweredOff       = "PoweredOff"
 	reasonDraining         = "Draining"
 	reasonDrainSucceeded   = "DrainSucceeded"
@@ -268,22 +266,7 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		return ctrl.Result{}, nil
 	}
 
-	provider, ok := r.Registry.Get(m.Spec.Power.Provider)
-	if !ok {
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonUnknownProvider,
-			"no power provider registered for %q", m.Spec.Power.Provider)
-		// No state change: a provider may be registered on a future startup. We
-		// do not requeue on a timer because registration is a static, startup
-		// concern, not a transient one.
-		return ctrl.Result{}, nil
-	}
-	if !provider.Capabilities().CanPowerOn {
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonCannotPowerOn,
-			"provider %q cannot power on", m.Spec.Power.Provider)
-		return ctrl.Result{}, nil
-	}
-
-	if err := provider.PowerOn(ctx, m); err != nil {
+	if err := r.powerOn(ctx, m); err != nil {
 		metrics.RecordPowerOn(m.Spec.Power.Provider, err)
 		// Agent unreachable, bad config, etc. Stay Off and retry until the retry
 		// timeout; past it, fail so the wake stops holding a maxNodes slot.
@@ -316,6 +299,22 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		"powered on via provider %q; waiting for Node %q to become Ready", m.Spec.Power.Provider, m.Spec.NodeName)
 
 	return ctrl.Result{RequeueAfter: r.requeueForBoot(m)}, nil
+}
+
+// powerOn sends m's power-on through its provider. A provider this controller has
+// not registered, or one that cannot power on, is an error like a refused
+// command: the wake is retried and failed on the power-on retry timeout, not on
+// the spot, since registration can change with the next rollout (a rollback, a
+// CRD ahead of the image).
+func (r *MachineReconciler) powerOn(ctx context.Context, m *v1alpha1.Machine) error {
+	provider, ok := r.Registry.Get(m.Spec.Power.Provider)
+	if !ok {
+		return fmt.Errorf("no power provider registered for %q", m.Spec.Power.Provider)
+	}
+	if !provider.Capabilities().CanPowerOn {
+		return fmt.Errorf("provider %q cannot power on", m.Spec.Power.Provider)
+	}
+	return provider.PowerOn(ctx, m)
 }
 
 // releaseNode deletes the Node of a Machine ONP powered off, when its NodePool
@@ -566,11 +565,7 @@ func (r *MachineReconciler) resendPowerOn(ctx context.Context, m *v1alpha1.Machi
 	if m.Status.BootStartTime == nil || r.Clock.Since(m.Status.BootStartTime.Time) < bootPollInterval {
 		return
 	}
-	provider, ok := r.Registry.Get(m.Spec.Power.Provider)
-	if !ok || !provider.Capabilities().CanPowerOn {
-		return
-	}
-	err := provider.PowerOn(ctx, m)
+	err := r.powerOn(ctx, m)
 	metrics.RecordPowerOn(m.Spec.Power.Provider, err)
 	if err != nil {
 		// Stay Booting: the boot timeout is the backstop, and the next poll retries.
