@@ -140,12 +140,9 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	var (
 		candidates   []wakeCandidate
 		wakeInFlight bool
-		// maxedPool names a pool whose only obstacle to hosting this pod is its
+		// maxedMsg explains a pool whose only obstacle to hosting this pod is its
 		// maxNodes cap, so we can warn precisely (empty when none applies).
-		maxedPool string
-		// maxedHolders names that pool's members holding a slot with a wake whose
-		// power-on keeps failing, so the warning says what to fix.
-		maxedHolders []string
+		maxedMsg string
 		// maxedRecheck is how soon a maxed pool should be judged again.
 		maxedRecheck = noFitRequeue
 		// coolingUntil is the soonest a cooling-down pool's interval lifts, so the
@@ -215,8 +212,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			// A fitting Off member, but the pool's guards may forbid waking it.
 			if maxed {
-				maxedPool = pool.Name
-				maxedHolders = failingWakes(machines.Items)
+				maxedMsg = r.capBlockedMessage(pool.Name, machines.Items)
 				continue
 			}
 			if !poolCoolingUntil.IsZero() {
@@ -283,16 +279,12 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
-	if maxedPool != "" {
+	if maxedMsg != "" {
 		// The only fitting Off member sits in a pool at its maxNodes cap. Warn once
 		// on the Pod — the recorder aggregates repeats, so the slow requeue below
 		// will not storm — and re-check on the slow cadence in case the cap or
 		// membership changes, or sooner when a held slot lapses.
-		msg := fmt.Sprintf("pool %q is at its maxNodes cap; not waking a node for this pod", maxedPool)
-		if len(maxedHolders) > 0 {
-			msg += fmt.Sprintf(" (Machine(s) %s hold a slot while their power-on keeps failing)", strings.Join(maxedHolders, ", "))
-		}
-		r.Recorder.Event(&pod, corev1.EventTypeWarning, reasonScaleUpBlocked, msg)
+		r.Recorder.Event(&pod, corev1.EventTypeWarning, reasonScaleUpBlocked, maxedMsg)
 		return ctrl.Result{RequeueAfter: maxedRecheck}, nil
 	}
 
@@ -628,7 +620,7 @@ func (r *ScaleUpReconciler) poolAtCap(ctx context.Context, reader client.Reader,
 // leaves the node uncordoned and serving, a power-off that never landed leaves it
 // running — so it is a powered-on node the cap must see. A Failed Machine whose
 // last power-on may yet bring its node up also counts until that boot would have
-// timed out (failedWakeHoldUntil).
+// timed out (failedWakeHolding).
 func (r *ScaleUpReconciler) countsAgainstCap(ctx context.Context, reader client.Reader, m *v1alpha1.Machine) (bool, error) {
 	if isActive(m) {
 		return true, nil
@@ -636,7 +628,7 @@ func (r *ScaleUpReconciler) countsAgainstCap(ctx context.Context, reader client.
 	if m.Status.State != v1alpha1.MachineStateFailed {
 		return false, nil
 	}
-	if until, ok := failedWakeHoldUntil(m, r.BootTimeout); ok && r.Clock.Now().Before(until) {
+	if _, held := r.failedWakeHolding(m); held {
 		return true, nil
 	}
 	return nodeIsReady(ctx, reader, m.Spec.NodeName)
@@ -659,6 +651,18 @@ func failedWakeHoldUntil(m *v1alpha1.Machine, bootTimeout time.Duration) (time.T
 	return c.LastTransitionTime.Add(bootTimeout), true
 }
 
+// failedWakeHolding reports whether a Failed Machine holds its maxNodes slot now
+// for a wake that may still land, and until when: the window failedWakeHoldUntil
+// gives has not run out. The cap count, its re-check and the ScaleUpBlocked
+// message all ask this, so they agree on which Machines hold a slot.
+func (r *ScaleUpReconciler) failedWakeHolding(m *v1alpha1.Machine) (time.Time, bool) {
+	until, ok := failedWakeHoldUntil(m, r.BootTimeout)
+	if !ok || !r.Clock.Now().Before(until) {
+		return time.Time{}, false
+	}
+	return until, true
+}
+
 // failedMidWake reports whether a Failed Machine's Ready reason ends a wake whose
 // host may still come up. A power-on that kept answering with an error may have
 // been sent all the same (the agent broadcast the packet, then the request timed
@@ -671,21 +675,51 @@ func failedMidWake(reason string) bool {
 
 // capRecheck returns how long to wait before judging a pool at its maxNodes cap
 // again: the slow re-check, or less when a member's failed-wake hold
-// (failedWakeHoldUntil) lapses sooner, so a pod blocked by it is reconsidered as
+// (failedWakeHolding) lapses sooner, so a pod blocked by it is reconsidered as
 // soon as the slot frees.
 func (r *ScaleUpReconciler) capRecheck(members []v1alpha1.Machine) time.Duration {
 	wait := noFitRequeue
 	now := r.Clock.Now()
 	for i := range members {
-		if until, ok := failedWakeHoldUntil(&members[i], r.BootTimeout); ok && until.After(now) {
+		if until, held := r.failedWakeHolding(&members[i]); held {
 			wait = min(wait, max(until.Sub(now), minCooldownRequeue))
 		}
 	}
 	return wait
 }
 
-// failingWakes names the members that are Off with a wake whose power-on keeps
-// failing: each holds a maxNodes slot (isActive) until its retry timeout fails it.
+// capBlockedMessage is the ScaleUpBlocked message for a pod that only a member of
+// a pool at its maxNodes cap would fit. It names the members that hold a slot
+// with no node up, so an operator sees what to fix and when the slot frees: a
+// wake whose power-on keeps failing, and a failed wake that may still bring its
+// node up (failedWakeHolding, the rule the cap count uses) with the instant its
+// hold ends. The instant rather than the time left, and names in sorted order,
+// keep the message the same on each re-check, so the recorder folds the repeats
+// into one Event.
+func (r *ScaleUpReconciler) capBlockedMessage(pool string, members []v1alpha1.Machine) string {
+	var holds []string
+	if failing := failingWakes(members); len(failing) > 0 {
+		holds = append(holds, fmt.Sprintf("Machine(s) %s hold a slot while their power-on keeps failing", strings.Join(failing, ", ")))
+	}
+	var failed []string
+	for i := range members {
+		if until, held := r.failedWakeHolding(&members[i]); held {
+			failed = append(failed, fmt.Sprintf("Machine %q failed its wake and holds a slot until %s in case its node still comes up",
+				members[i].Name, until.UTC().Format(time.RFC3339)))
+		}
+	}
+	sort.Strings(failed)
+	holds = append(holds, failed...)
+	msg := fmt.Sprintf("pool %q is at its maxNodes cap; not waking a node for this pod", pool)
+	if len(holds) > 0 {
+		msg += " (" + strings.Join(holds, "; ") + ")"
+	}
+	return msg
+}
+
+// failingWakes names, in sorted order, the members that are Off with a wake whose
+// power-on keeps failing: each holds a maxNodes slot (isActive) until its retry
+// timeout fails it.
 func failingWakes(members []v1alpha1.Machine) []string {
 	var names []string
 	for i := range members {
@@ -694,6 +728,7 @@ func failingWakes(members []v1alpha1.Machine) []string {
 			names = append(names, m.Name)
 		}
 	}
+	sort.Strings(names)
 	return names
 }
 
