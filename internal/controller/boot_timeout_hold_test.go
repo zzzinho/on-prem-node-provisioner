@@ -200,10 +200,10 @@ func TestScaleUpBlockedNamesFailedWakeHold(t *testing.T) {
 		f.reconcilePod(t)
 		f.clock.Step(time.Minute)
 		f.reconcilePod(t)
-		// The recorder folds an Event that repeats its message into one Event; a
-		// message that changed on each re-check would be recorded anew each time.
-		if msgs := f.blockedMessages(); len(msgs) != 2 || msgs[0] != msgs[1] {
-			t.Errorf("ScaleUpBlocked a minute apart = %q, want the same message twice", msgs)
+		// A repeat of the same message is held back until eventRepeatInterval has
+		// passed; a message that changed on each re-check would go out each time.
+		if msgs := f.blockedMessages(); len(msgs) != 1 {
+			t.Errorf("ScaleUpBlocked a minute apart = %q, want one: the re-check repeats the message", msgs)
 		}
 	})
 

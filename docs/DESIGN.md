@@ -419,6 +419,8 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 **Kubernetes Events**: `Machine` / `NodePool` / 관련 `Pod` 에 발생. 운영자가 `kubectl describe machine node-a01` 만으로도 흐름을 따라갈 수 있어야 한다.
 
+같은 조건을 reconcile 마다 다시 찾는 Event 는 반복을 줄여서 낸다(0.8.6). 대상은 `PowerOnFailed`, `ScaleUpBlocked`, `ScaleDownBlocked`, `NodeRetained`, `NodeDeleteFailed`, `DuplicateNode`, `PoolConflict`, `ReservedLabel` 이다. 처음과 메시지가 바뀔 때는 곧바로 내고, 같은 Event(객체, 종류, reason, 메시지)는 5분 안에 다시 내지 않는다. 이유는 client-go recorder 의 예산이다. 출처·객체·Event 종류마다 처음 25개를 보내고 그 뒤로는 5분에 1개만 보내며, reason 과 메시지를 가리지 않는다. 0.8.5 까지는 켜기가 실패하는 동안 15초마다 난 `PowerOnFailed` 가 약 6분에 그 Machine 의 Warning 예산을 다 써서, 30분 한도에서 `Failed` 로 옮길 때의 `PowerOnTimeout` 이 API 서버에 닿지 않았다. 반복을 예산이 차는 주기(5분)에 맞추면 이어지는 조건 하나가 쓰는 만큼 예산이 다시 차서, 뒤에 오는 종료 Event 와 바뀐 메시지가 남은 예산으로 나간다. 다시 낸 Event 는 API 서버에서 TTL(`--event-ttl`, 기본 1시간)을 새로 세므로 조건이 이어지는 동안 Event 가 남는다. 상태 전이를 알리는 Event 는 줄이지 않는다. 같은 전이가 두 번 있으면 두 번 남아야 흐름을 따라갈 수 있다. 그래서 Event 의 count 는 시도 횟수가 아니다. 시도마다의 기록은 로그, `onp_power_on_total`, condition 에 있다. 반복을 막는 기억은 컨트롤러 메모리에만 있어 재시작하면 첫 반복이 곧바로 나간다. client-go 예산도 재시작 때 새로 시작한다. 상태 판단은 이 기억을 읽지 않는다. **버린 대안**: 상관기의 spam key 에 reason·메시지를 넣는 설정은 deprecated 인 manager `EventBroadcaster` 옵션이 필요하고, 메시지가 매번 바뀌는 Event 는 예산 없이 나간다. recorder 전체를 감싸 모든 Event 의 반복을 줄이면 5분 안에 다시 일어난 전이(깨우기 → 끄기 → 깨우기)의 Event 가 사라진다. Event 마다 따로 판정을 두면 같은 문제가 다음 반복 Event 에서 다시 생긴다.
+
 **Status Conditions**: `Machine.status.conditions` 에 표준 패턴. `PowerOnSucceeded`, `DrainSucceeded`, `Ready`. 각 condition 은 `lastTransitionTime` 과 `reason` 을 항상 가진다.
 
 ### Disruption Safety
@@ -442,12 +444,12 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 | 매직 패킷 손실 (WoL ack 없음) | 같음 — Node Ready 신호로만 성공 판정 | provider 일반의 원칙 |
 | Drain 행 (PDB 등) | `Failed` + uncordon + Event | `force=true` opt-in 시 강제 진행 |
 | 컨트롤러 재시작 | reconcile 재개 — `Machine.status` 가 source of truth | CRD-driven 상태 머신의 이점 |
-| onp-wol-agent 도달 불가 (power-on 요청 자체가 에러) | `Off` 유지, `PowerOnFailed` Event + `PowerOnSucceeded=False`, 15초마다 재시도. 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`) + Event, wake-now 제거 (0.8.3) | 재시도 동안은 `maxNodes` 자리를 잡고, `ScaleUpBlocked` 메시지에 그 Machine 이름이 나온다. `Failed` 뒤에도 boot timeout 동안은 늦게 켜질 수 있어 자리를 잡고, 메시지에 이름과 자리가 풀리는 시각이 나온다(0.8.5) |
+| onp-wol-agent 도달 불가 (power-on 요청 자체가 에러) | `Off` 유지, `PowerOnFailed` Event + `PowerOnSucceeded=False`, 15초마다 재시도(같은 에러의 Event 는 5분마다, 0.8.6). 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`) + Event, wake-now 제거 (0.8.3) | 재시도 동안은 `maxNodes` 자리를 잡고, `ScaleUpBlocked` 메시지에 그 Machine 이름이 나온다. `Failed` 뒤에도 boot timeout 동안은 늦게 켜질 수 있어 자리를 잡고, 메시지에 이름과 자리가 풀리는 시각이 나온다(0.8.5) |
 | onp-shutdown-agent 도달 불가 / 노드가 안 꺼짐 | shutdown timeout(`--shutdown-timeout`, 기본 5분) 초과 시 `Failed` + Event(`onp_drain_failure_total{reason="shutdown_timeout"}`) | Phase 2: provider.PowerOff hard-cut fallback |
 | Ready 노드가 외부 요인으로 NotReady | grace(`--node-loss-grace-period`, 기본 1분) 후 `Off` + Event. scale-down 은 이 노드를 drain 대상으로 고르지 않고(빈 노드 타이머 해제), 수동 `drain-now` 가 있어도 drain 보다 이 경로가 먼저다. grace 안에 Node 가 돌아오면 남은 `drain-now` 로 drain 이 시작되고, `Off` 까지 가면 `drain-now` 는 지워진다(0.8.2) | scale-up 이 pending 파드로 자연 복구. flap 방지용 grace. 이미 꺼진 노드를 drain 하면 power-off 를 확인할 수 없어 shutdown timeout 후 `Failed` 로 굳는다 |
 | power-off 요청 전부터 NotReady (네트워크 단절 등) | `Off` 로 확정하지 않음 — NotReady 전이가 `shutdownStartTime` 이후여야 꺼진 증거. shutdown timeout 후 `Failed` | 켜진 채 단절된 노드를 "꺼짐" 으로 기록하지 않기 위함 |
 | ShuttingDown 중 노드가 다시 부팅 | shutdown-agent 가 다시 끄지 않음(`PowerOffSkipped` Event) → shutdown timeout 후 `Failed` | 호스트 부팅 시각(`/proc/stat` btime)이 요청보다 뒤인지로 판정 |
-| 같은 Node 를 가리키는 Machine 둘 이상 | 모든 전원 동작 정지 + `DuplicateNode` Event, 1분마다 재확인 | `spec.nodeName` 은 불변이라 생성 시점의 중복만 가능 |
+| 같은 Node 를 가리키는 Machine 둘 이상 | 모든 전원 동작 정지 + `DuplicateNode` Event, 1분마다 재확인(Event 는 5분마다, 0.8.6) | `spec.nodeName` 은 불변이라 생성 시점의 중복만 가능 |
 | 풀 template 을 API 가 거절 (잘못된 라벨 값 등) | `TemplateRejected` 로 `Failed` + Event (wake-now 제거) | taint 는 key+effect 로 병합하므로 값 변경은 거절되지 않음 |
 | 노드는 켜져 있는데 Machine 은 `Off` | 전원 명령 없이 `Ready` 로 편입 + `Adopted` Event | NodeLost 뒤 복구, 수동 power-on, 이미 켜진 노드 위에 Machine 생성 |
 | `spec.capacity` 가 Node allocatable 과 다름 | `CapacityDrift` Warning Event 만. 기본 자원은 Ready 때, 선언된 확장 자원은 `Ready → Draining` 때 비교. memory 는 1Mi 까지 같다고 본다(0.8.6) | 자동 수정 없음. fit 은 기본 자원에 spec 과 마지막 보고값 중 작은 값을 쓰지만 확장 자원은 선언을 믿으므로, 확장 자원 경고는 그 Machine 이 쓸 수 없는 장치 때문에 깨워질 수 있다는 뜻. drain 이 device plugin 등록 전에 시작되면(Ready 직후 수동 drain-now) 거짓 경고가 날 수 있고, drain 되지 않는 노드는 확장 자원을 비교하지 않는다 |

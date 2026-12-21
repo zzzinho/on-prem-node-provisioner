@@ -273,7 +273,7 @@
 
 - [x] **wol-agent 토큰** — 양쪽 `strings.TrimSpace`, `--require-token`(차트는 auth 켜짐일 때 전달) 으로 빈 토큰이면 기동 거부. `helm template`·Argo CD 는 lookup 이 안 돼 렌더링마다 토큰을 새로 만들므로 `existingSecret` 을 쓰라는 주석.
 - [x] **RBAC 축소** — machines·nodes 는 get/list/watch/patch, nodepools 는 get/list/watch(쓰지 않던 `update` 제거). status 권한은 그대로.
-- [x] **보류 Event 반복** — `ScaleDownBlocked`·`PoolConflict` 는 보류가 시작·변경될 때만. client-go spam filter 가 객체 단위로 예산을 세서 이후 Draining·PoweredOff Event 가 버려지던 경로.
+- [x] **보류 Event 반복** — `ScaleDownBlocked`·`PoolConflict` 는 보류가 시작·변경될 때만. client-go spam filter 가 객체 단위로 예산을 세서 이후 Draining·PoweredOff Event 가 버려지던 경로. (M5.22 에서 보류가 이어지는 동안 5분마다 다시 나도록 바꿨다.)
 - [x] **power-off 실패·잘못된 MAC** — shutdown-agent `PowerOffFailed` Event, wol-agent 는 6바이트가 아닌 MAC 에 400(502 아님), CRD `macAddress` 패턴 검증.
 - [x] **`onp_nodes_total`** — 풀 × 6개 상태 0 포함, 풀 충돌은 `<conflict>`.
 - [x] **drain timeout 메시지·cordon 마커** — 실제로 uncordon 했을 때만 "uncordoned", schedulable 노드의 남은 마커 정리.
@@ -343,7 +343,7 @@
 - **동작 변화**: power-on 에러 뒤 재시도가 지수 backoff 에서 15초 간격으로 바뀐다(`onp_power_on_total{result="error"}` 가 더 자주 오른다). 실패를 reconcile error 대신 예약된 재시도로 돌려주므로 `controller_runtime_reconcile_errors_total` 은 더 오르지 않는다(Event·`onp_power_on_total`·로그로 남는다). 켜기가 계속 실패하는 Machine 대신 다른 Machine 이 깨워지기까지 최대 한도 + boot timeout(기본 40분). `--power-on-retry-timeout` 이 0 이하이면 컨트롤러가 시작하지 않는다. boot timeout 으로 `Failed` 가 된 Machine 의 Ready condition `lastTransitionTime` 이 실패 시각으로 바뀐다.
 - **하지 않은 것**: boot timeout 으로 `Failed` 가 된 뒤 Node 가 늦게 Ready 가 되는 경우(같은 모양으로 상한을 넘을 수 있었다. M5.18 에서 같은 창을 두어 닫았다). provider 미등록·`CanPowerOn=false` 인 Machine(재시도 없이 wake-now 를 남겨 자리를 잡았다. M5.19 에서 같은 한도에 태워 닫았다). `Failed` 를 일정 시간 뒤 `Off` 로 되돌리는 자동 복구(Phase 2).
 - **업그레이드**: CRD·RBAC 무변. 컨트롤러 인자 하나 추가라 `helm upgrade`(Argo CD 면 `targetRevision`)만. 0.8.2 는 `PowerOnSucceeded=False`(reason `PowerOnFailed`)를 켜기가 성공할 때만 지웠다. 그 condition 이 남은 `Off` Machine 에 0.8.3 의 첫 reconcile 때 wake-now 가 붙어 있으면 0.8.3 은 그것을 이번 깨우기의 실패로 읽는다. condition 의 `lastTransitionTime` 이 한도보다 오래됐고 그 켜기가 한 번 더 실패하면 한도를 기다리지 않고 곧바로 `Failed` 가 된다. 첫 reconcile 때 wake-now 가 없으면 condition 이 지워져 문제없다. 업그레이드 전에 `kubectl get machines -o json | jq -r '.items[] | select(.status.state=="Off") | .metadata.name as $n | .status.conditions // [] | to_entries[] | select(.value.type=="PowerOnSucceeded" and .value.reason=="PowerOnFailed") | "\($n) \(.key) \(.value.lastTransitionTime)"'` 로 찾는다(이름, condition 위치, 시각). 나오면 업그레이드 직전에 그 condition 을 지운다: `kubectl patch machine <이름> --subresource=status --type=json -p '[{"op":"test","path":"/status/conditions/<위치>/type","value":"PowerOnSucceeded"},{"op":"remove","path":"/status/conditions/<위치>"}]'`. 그 사이 0.8.2 가 다시 실패해 condition 을 새로 쓰면 시각이 그때라 한도는 거기서부터 센다.
-- [ ] **검증** — 실클러스터: wol-agent 를 0으로 줄이거나 토큰을 어긋나게 한 채 maxNodes=1 풀에서 깨우기 → 한도 전 `ScaleUpBlocked` 에 Machine 이름, 한도 뒤 `PowerOnTimeout` 으로 `Failed`·wake-now 제거, boot timeout 뒤 같은 풀의 다른 Machine 이 깨워지는지. 한도는 시험용으로 짧게(`--power-on-retry-timeout=2m`).
+- [ ] **검증** — 실클러스터: wol-agent 를 0으로 줄이거나 토큰을 어긋나게 한 채 maxNodes=1 풀에서 깨우기 → 한도 전 `ScaleUpBlocked` 에 Machine 이름, 한도 뒤 `PowerOnTimeout` 으로 `Failed`·wake-now 제거, boot timeout 뒤 같은 풀의 다른 Machine 이 깨워지는지. 한도는 시험용으로 짧게(`--power-on-retry-timeout=2m`). 2분 한도에서는 Warning Event 가 25개에 못 미쳐 0.8.5 에서도 `PowerOnTimeout` Event 가 닿는다. 기본 한도(30분)에서는 0.8.5 가 그 Event 를 버렸다. 기본 한도의 Event 는 M5.22 에서 본다.
 
 ### M5.18 — boot timeout 으로 실패한 Machine 의 maxNodes 자리 (차트 0.8.4)
 
@@ -391,6 +391,20 @@
 - **하지 않은 것**: drain 되지 않는 노드(계속 바쁜 노드, always-on)는 확장 자원을 비교하지 않는다. Ready 직후 device plugin 등록 전에 수동 drain-now 를 걸면 확장 자원 경고가 거짓으로 날 수 있다. 1Mi 보다 크게 흔들리는 기기는 아직 보지 못했다.
 - **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`).
 - [ ] **검증** — 실클러스터: GPU Machine 을 몇 번 깨워 Ready 때 `CapacityDrift` 가 나지 않는지(spec.capacity 의 memory 를 Node allocatable 과 1Mi 안으로 맞춘 뒤). drain 시작 때 GPU 가 등록돼 있으면 경고가 없는지. device plugin 을 막은 채(예: 그 노드에서 DaemonSet 을 빼고) 깨운 뒤 drain 하면 `Draining` 뒤에 `nvidia.com/gpu declared 1, Node reports 0` 이 나는지.
+
+### M5.22 — 반복 Event 에 밀려 버려지던 `PowerOnTimeout` (차트 0.8.6)
+
+**왜**: 운영자는 `kubectl describe machine` 의 Event 만으로 흐름을 따라갈 수 있어야 한다. 그런데 켜기가 계속 실패하다 한도(30분)를 넘어 `Failed` 가 되는 순간의 `PowerOnTimeout` Warning 이 API 서버에 닿지 않았다. client-go recorder 의 spam filter 는 출처·객체·Event 종류마다 처음 25개, 그 뒤 5분에 1개만 보낸다(reason·메시지는 보지 않는다). 15초마다 나던 `PowerOnFailed` 가 약 6분에 Machine 의 Warning 예산을 다 썼고, 한도에서는 같은 reconcile 의 `PowerOnFailed` 직후에 `PowerOnTimeout` 이 나 토큰이 하나도 남지 않았다. 막힌 파드에 60초마다 나던 `ScaleUpBlocked` 도 약 31분에 예산을 다 써, 그 뒤 바뀐 메시지가 버려질 수 있었다. 기존 단위 테스트는 상관기가 없는 `FakeRecorder` 를 써서 보지 못했다.
+
+- [x] **전수 조사** — 같은 객체에 reconcile 마다 다시 나는 Event 는 여덟이다. `PowerOnFailed`(15초), `NodeRetained`·`NodeDeleteFailed`(`Off` reconcile 마다, 깨우기 실패 중이면 15초), `DuplicateNode`(60초), `ScaleUpBlocked`(60초 또는 자리가 풀리는 시각), `ScaleDownBlocked`(30초), scale-down 보류의 `PoolConflict`(watch 마다), Node 템플릿 쓰기가 실패해 백오프로 재시도하는 동안의 `PoolConflict`·`ReservedLabel`. 나머지는 상태 전이 때 한 번 난다.
+- [x] **5분 간격** — `repeated_events.go` 의 `repeatedEvents`. 같은 Event(객체 UID·이름, 종류, reason, 메시지)를 5분(`eventRepeatInterval`) 안에 다시 내지 않고, 그 밖의 Event 는 곧바로 낸다. 위 여덟만 이것을 거친다. 5분은 예산이 차는 주기라 이어지는 조건 하나가 쓰는 만큼 다시 찬다. 다시 낸 Event 는 API 서버에서 TTL 을 새로 센다. 상태 전이 Event 는 그대로 매번 난다.
+- [x] **scale-down 보류** — `ScaleDownBlocked`·`PoolConflict` 는 보류가 시작·변경될 때 한 번만 났다(M5.12). Event 가 TTL 로 사라지면 보류가 보이지 않았다. 같은 규칙으로 옮겨 5분마다 다시 난다. 따로 두던 보류 기억(`holds`)은 지웠다.
+- [x] **버린 자리** — 상관기 설정(spam key 에 reason·메시지): deprecated 인 manager `EventBroadcaster` 옵션이 필요하고, 메시지가 매번 바뀌는 Event 는 예산 없이 나간다. recorder 전체를 감싸기: 5분 안에 다시 일어난 전이(깨우기 → 끄기 → 깨우기)의 `Ready`·`Waking` 등이 사라진다. Event 마다 따로 판정: 같은 문제가 다음 반복 Event 에서 다시 생긴다. reason 마다 마지막 메시지만 기억하기: 두 메시지를 오가면 매번 "바뀜" 이라 예산을 다시 쓴다.
+- [x] **재생 테스트** — `event_budget_test.go`. reconciler 를 가짜 시계 위에서 requeue 와 기본 rate limiter 대로 돌리고 모든 Event 를 기본 설정의 `record.EventCorrelator` 에 넣는다. 여덟 흐름에서 종료·변경 Event 가 원인이 생긴 그 re-check 에 닿고, 이어지는 조건의 Event 가 6분보다 오래 끊기지 않는지 본다. 0.8.5 코드에서는 여덟 흐름 모두 실패한다.
+- **동작 변화**: 위 여덟 Event 는 처음과 메시지가 바뀔 때 곧바로, 같은 조건이 이어지면 5분마다 난다. Event 의 count 는 시도 횟수가 아니다(시도는 로그·`onp_power_on_total{result="error"}`·condition). 기본 한도에서 `PowerOnTimeout` 이, 한도 즈음 바뀐 `ScaleUpBlocked` 메시지가 닿는다. scale-down 보류는 이어지는 동안 5분마다 다시 나고, 보류가 풀렸다가 5분 안에 같은 메시지로 돌아오면 다시 나지 않는다(조금 전 Event 가 남아 있다). 반복을 막는 기억은 컨트롤러 메모리에만 있어 재시작 뒤 첫 반복은 곧바로 나간다. 상태 전이, fit, 켜기·끄기 명령의 시점은 바뀌지 않는다.
+- **하지 않은 것**: shutdown-agent 의 `PowerOffFailed` 는 실패마다 백오프로 다시 나지만 출처가 달라 컨트롤러 예산을 쓰지 않고, shutdown timeout(5분) 안에 약 16번이라 자기 예산(25)도 넘지 않는다. `Adopted` 는 Node 템플릿 쓰기가 실패하면 백오프 재시도마다 다시 나지만 전이 Event 라 두었다. `InvalidSelector` 는 NodePool 이 바뀔 때와 재동기(10시간)마다라 두었다. `maxNodes` 에 닿은 풀이 둘 이상이면 `ScaleUpBlocked` 메시지가 캐시 목록 순서에 따라 마지막 풀의 것이 되어, 메시지가 re-check 마다 오갈 수 있다(코드로 추론, 관찰하지 않았다). 반복 기억이 메시지째 세므로 예산은 메시지 수만큼만 쓴다. 한 Machine 에 같은 종류(Warning·Normal)의 반복 조건이 둘 이상 함께 이어지면 5분마다 들어오는 것보다 많이 써서 예산이 준다. 둘이면 약 2시간 뒤 바닥난다. 둘이 함께 이어지는 경우는 켜기 실패 중의 `NodeRetained`·`NodeDeleteFailed` 이고, 켜기 실패는 기본 한도(30분)에서 끝나 재생 테스트에서 종료 Event 가 닿았다. 한도를 2시간보다 길게 잡고 Node 도 남기는 경우는 확인하지 않았다.
+- **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. M5.21 과 함께 0.8.6 에 들어간다.
+- [ ] **검증** — 실클러스터: maxNodes=1 풀에서 wol-agent 를 0으로 줄이고 기본 한도(30분)로 깨운다. `kubectl get events -w` 를 먼저 걸어 `PowerOnFailed` 가 처음과 5분마다 나는지, 30분에 `PowerOnTimeout` 이 나는지, 막힌 파드의 `ScaleUpBlocked` 가 `Failed` 순간 바뀐 메시지로 나는지 본다. minNodes 에 막힌 빈 노드에서 `ScaleDownBlocked` 가 5분마다 다시 나는지 본다.
 
 ---
 

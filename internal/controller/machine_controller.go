@@ -154,6 +154,9 @@ type MachineReconciler struct {
 	// The drain's last emptiness check goes through it before the node is handed
 	// to the irreversible power-off leg. main.go wires mgr.GetAPIReader().
 	APIReader client.Reader
+
+	// repeats sends the Events of conditions found again on every pass.
+	repeats repeatedEvents
 }
 
 // +kubebuilder:rbac:groups=onp.io,resources=machines,verbs=get;list;watch;patch
@@ -184,9 +187,9 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 	if len(others) > 0 {
-		r.Recorder.Eventf(&m, corev1.EventTypeWarning, reasonDuplicateNode,
-			"Node %q is also claimed by Machine(s) %s; holding all power actions until only one Machine claims it",
-			m.Spec.NodeName, strings.Join(others, ", "))
+		r.repeats.Event(r.Recorder, r.Clock.Now(), &m, corev1.EventTypeWarning, reasonDuplicateNode,
+			fmt.Sprintf("Node %q is also claimed by Machine(s) %s; holding all power actions until only one Machine claims it",
+				m.Spec.NodeName, strings.Join(others, ", ")))
 		return ctrl.Result{RequeueAfter: duplicateNodeRecheck}, nil
 	}
 
@@ -271,9 +274,9 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		// Agent unreachable, bad config, etc. Stay Off and retry until the retry
 		// timeout; past it, fail so the wake stops holding a maxNodes slot.
 		log.FromContext(ctx).Error(err, "power-on failed", "machine", m.Name)
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonPowerOnFailed,
-			"power-on failed: %v", err)
 		now := r.Clock.Now()
+		r.repeats.Event(r.Recorder, now, m, corev1.EventTypeWarning, reasonPowerOnFailed,
+			fmt.Sprintf("power-on failed: %v", err))
 		recordPowerOnFailure(m, err, now)
 		if powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
 			msg := fmt.Sprintf("power-on kept failing for %s: %v", r.PowerOnRetryTimeout, err)
@@ -337,8 +340,8 @@ func (r *MachineReconciler) releaseNode(ctx context.Context, m *v1alpha1.Machine
 		return false, fmt.Errorf("check whether node %q may be deleted: %w", m.Spec.NodeName, err)
 	}
 	if hold != "" {
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeRetained,
-			"keeping Node %q although its pool asks for nodeRetention: Delete: %s", m.Spec.NodeName, hold)
+		r.repeats.Event(r.Recorder, r.Clock.Now(), m, corev1.EventTypeWarning, reasonNodeRetained,
+			fmt.Sprintf("keeping Node %q although its pool asks for nodeRetention: Delete: %s", m.Spec.NodeName, hold))
 		return false, nil
 	}
 	if node == nil {
@@ -365,8 +368,8 @@ func (r *MachineReconciler) releaseNode(ctx context.Context, m *v1alpha1.Machine
 		// NotReady in this same instant): judge it again on the next reconcile.
 		return true, nil
 	case err != nil:
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeDeleteFailed,
-			"could not delete Node %q; keeping it for now: %v", node.Name, err)
+		r.repeats.Event(r.Recorder, r.Clock.Now(), m, corev1.EventTypeWarning, reasonNodeDeleteFailed,
+			fmt.Sprintf("could not delete Node %q; keeping it for now: %v", node.Name, err))
 		return false, nil
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonNodeDeleted,
@@ -1076,9 +1079,9 @@ func (r *MachineReconciler) applyNodeTemplate(ctx context.Context, m *v1alpha1.M
 		return err
 	}
 	if len(conflict) > 0 {
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonPoolConflict,
-			"Machine %q matches %d NodePools (%s); applying only its own labels, no pool template, until the overlap is resolved",
-			m.Name, len(conflict), poolNames(conflict))
+		r.repeats.Event(r.Recorder, r.Clock.Now(), m, corev1.EventTypeWarning, reasonPoolConflict,
+			fmt.Sprintf("Machine %q matches %d NodePools (%s); applying only its own labels, no pool template, until the overlap is resolved",
+				m.Name, len(conflict), poolNames(conflict)))
 	}
 	desiredLabels := map[string]string{}
 	if pool != nil {
@@ -1090,9 +1093,9 @@ func (r *MachineReconciler) applyNodeTemplate(ctx context.Context, m *v1alpha1.M
 		desiredLabels[k] = v
 	}
 	if dropped := dropReservedLabels(desiredLabels); len(dropped) > 0 {
-		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonReservedLabel,
-			"not applying label(s) %s to Node %q: reserved for operators, ONP never writes them",
-			strings.Join(dropped, ", "), m.Spec.NodeName)
+		r.repeats.Event(r.Recorder, r.Clock.Now(), m, corev1.EventTypeWarning, reasonReservedLabel,
+			fmt.Sprintf("not applying label(s) %s to Node %q: reserved for operators, ONP never writes them",
+				strings.Join(dropped, ", "), m.Spec.NodeName))
 	}
 	var desiredTaints []corev1.Taint
 	if pool != nil {

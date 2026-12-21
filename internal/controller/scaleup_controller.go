@@ -86,6 +86,9 @@ type ScaleUpReconciler struct {
 	// BootTimeout is the MachineReconciler's: how long a node whose power-on may
 	// have landed can take to come up. See failedWakeHoldUntil.
 	BootTimeout time.Duration
+
+	// repeats sends ScaleUpBlocked, which a blocked pod gets on every re-check.
+	repeats repeatedEvents
 }
 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
@@ -280,11 +283,11 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if maxedMsg != "" {
-		// The only fitting Off member sits in a pool at its maxNodes cap. Warn once
-		// on the Pod — the recorder aggregates repeats, so the slow requeue below
-		// will not storm — and re-check on the slow cadence in case the cap or
+		// The only fitting Off member sits in a pool at its maxNodes cap. Warn on
+		// the Pod — a repeat of the same warning goes out only every
+		// eventRepeatInterval — and re-check on the slow cadence in case the cap or
 		// membership changes, or sooner when a held slot lapses.
-		r.Recorder.Event(&pod, corev1.EventTypeWarning, reasonScaleUpBlocked, maxedMsg)
+		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, corev1.EventTypeWarning, reasonScaleUpBlocked, maxedMsg)
 		return ctrl.Result{RequeueAfter: maxedRecheck}, nil
 	}
 
@@ -694,8 +697,8 @@ func (r *ScaleUpReconciler) capRecheck(members []v1alpha1.Machine) time.Duration
 // wake whose power-on keeps failing, and a failed wake that may still bring its
 // node up (failedWakeHolding, the rule the cap count uses) with the instant its
 // hold ends. The instant rather than the time left, and names in sorted order,
-// keep the message the same on each re-check, so the recorder folds the repeats
-// into one Event.
+// keep the message the same on each re-check, so a repeat is held back as one
+// (repeatedEvents) and the recorder folds the ones sent into one Event.
 func (r *ScaleUpReconciler) capBlockedMessage(pool string, members []v1alpha1.Machine) string {
 	var holds []string
 	if failing := failingWakes(members); len(failing) > 0 {
