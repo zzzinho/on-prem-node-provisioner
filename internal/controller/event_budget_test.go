@@ -247,14 +247,16 @@ func TestEventsReachAPIServerThroughLongFailures(t *testing.T) {
 		}
 	}
 	capWants := func(retry time.Duration) ([]sentWant, []keptWant) {
-		return []sentWant{
+		sent := []sentWant{
 			{"Machine/failing", reasonPowerOnTimeout, "power-on kept failing", retry, 0},
 			{"Pod/p", reasonScaleUpBlocked, `Machine "failing" failed its wake`, retry, noFitRequeue},
-		}, []keptWant{
+		}
+		kept := []keptWant{
 			{"Machine/failing", reasonPowerOnFailed, errAgentDown.Error(), 0, retry},
 			{"Pod/p", reasonScaleUpBlocked, "keeps failing", 0, retry},
 			{"Pod/p", reasonScaleUpBlocked, `Machine "failing" failed its wake`, retry, retry + 10*time.Minute},
 		}
+		return sent, kept
 	}
 	defaultSent, defaultKept := capWants(30 * time.Minute)
 	// Most timeouts do not fall on the five-minute grid client-go refills its
