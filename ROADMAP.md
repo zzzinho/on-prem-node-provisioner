@@ -225,7 +225,7 @@
 **왜**: on-demand 노드(desktop) 실하드웨어 전원 사이클(2026-10-05)에서 두 결함이 드러났다. ① eviction 이 받아들여지는 순간 종료 중(Terminating) 파드를 워크로드에서 빼서, `Draining`·`DrainSucceeded`·전원 차단이 같은 초에 일어났다 — 파드의 graceful 종료(preStop, `terminationGracePeriodSeconds`)를 기다리지 않고 OS 를 내림. ② `ShuttingDown → Off` 는 Node NotReady(=kubelet 정지) 시점이라 OS 종료 완료보다 앞선다. Pending 파드 때문에 scale-up 이 Off 직후(+60초) 깨웠고, 아직 S5 에 못 들어간 보드가 매직 패킷을 버려 boot-timeout(10분) → `Failed` 로 끝났다.
 
 - [x] **drain 이 종료 중 파드를 기다림** — `isWorkload` 가 Terminating 파드도 노드를 차지하는 것으로 센다(`kubectl drain` 의 wait-for-delete 와 같은 의미). `isDrainable` 은 이미 종료 중인 파드를 다시 evict 하지 않는다. 영영 안 사라지면 기존 drain timeout → `Failed` + uncordon 이 backstop. scale-down 의 empty 판정도 같은 정의를 써서 파드가 실제로 사라진 뒤에 타이머를 시작한다.
-- [x] **Booting 중 PowerOn 재전송** — Node 가 아직 Ready 가 아니면 첫 폴링 간격(15초) 이후 매 폴링마다 `PowerOn` 을 다시 보낸다. 켜진 보드에 power-on 은 no-op 이라 안전, CRD 변경 없음. `Failed` 이후 재시도는 여전히 Phase 2.
+- [x] **Booting 중 PowerOn 재전송** — Node 가 아직 Ready 가 아니면 `BootStartTime` 뒤 첫 폴링 간격(15초)이 지난 시점부터 Booting reconcile 이 돌 때마다 `PowerOn` 을 다시 보낸다. 마지막으로 보낸 시각은 보지 않으므로 15초 requeue 말고 Node 이벤트로 도는 reconcile 도 명령을 보낸다(wake 한 번에 4~5번, Node 등록 순간에는 27~50ms 간격 두 번). 켜진 보드에 power-on 은 no-op 이라 안전, CRD 변경 없음. `Failed` 이후 재시도는 여전히 Phase 2.
 - [x] **검증** — 실하드웨어 (2026-10-05, 차트 0.6.2, desktop 이 S5 로 ~40분 꺼진 뒤 `Failed → Off` 복구 + wake-now). 08:23:48 첫 `PowerOn` → 08:24:03·08:24:18 재전송(15초 간격) → 08:24:20 Node Ready + `Uncordoned`. 재전송은 부팅 중 무해함을 확인(이번엔 첫 패킷으로 깨어남). drain 대기 수정은 단위 테스트로 커버, 실하드웨어 drain 은 다음 전원 사이클에서 확인.
 - [x] **drain 대기 실하드웨어 확인** (2026-10-05) — drain-now → 기존 decode 파드가 09:03:48 에 사라진 뒤 09:03:56 `DrainSucceeded`(0.6.1 에선 eviction 과 같은 초). Off 7초 뒤 자동 wake 의 첫 패킷은 버려졌고(부팅 89초, 정상 32초) 15초 간격 재전송으로 `Failed` 없이 Ready.
 
@@ -347,7 +347,7 @@
 
 ### M5.18 — boot timeout 으로 실패한 Machine 의 maxNodes 자리 (차트 0.8.4)
 
-**왜**: M5.17 에서 결정 대기로 남긴 것. 깨운 Machine 이 boot timeout 안에 Ready 가 안 되어 `Failed`(reason `BootTimeout`)가 되면 Node 가 NotReady 라 곧바로 자리에서 빠졌고, scale-up 이 같은 풀의 다른 Machine 을 깨웠다. Booting 동안 power-on 을 15초마다 다시 보내므로, 마지막 패킷을 늦게 받았거나 POST 가 긴 호스트는 실패 뒤에 올라올 수 있다. 첫 Machine 의 Node 가 늦게 Ready 가 되면 켜진 노드가 `maxNodes` 를 넘었다. 사용자 결정: 구멍을 닫고, 그 대가로 다른 Machine 을 깨우는 것이 늦어지는 것은 받아들인다.
+**왜**: M5.17 에서 결정 대기로 남긴 것. 깨운 Machine 이 boot timeout 안에 Ready 가 안 되어 `Failed`(reason `BootTimeout`)가 되면 Node 가 NotReady 라 곧바로 자리에서 빠졌고, scale-up 이 같은 풀의 다른 Machine 을 깨웠다. Booting 동안 power-on 을 계속 다시 보내므로, 마지막 패킷을 늦게 받았거나 POST 가 긴 호스트는 실패 뒤에 올라올 수 있다. 첫 Machine 의 Node 가 늦게 Ready 가 되면 켜진 노드가 `maxNodes` 를 넘었다. 사용자 결정: 구멍을 닫고, 그 대가로 다른 Machine 을 깨우는 것이 늦어지는 것은 받아들인다.
 
 - [x] **같은 창** — `Failed`(reason `BootTimeout`) 시각부터 boot timeout 동안은 Node 가 NotReady 여도 자리로 센다. `PowerOnTimeout` 과 같은 규칙이라 판정 하나(`failedMidWake`)로 두 reason 을 묶었다. 막힌 파드는 창이 끝나는 시각에 다시 판단한다(0.8.3 의 `capRecheck` 그대로).
 - [x] **그 밖의 `Failed`** — `ShutdownTimeout`·`TemplateRejected` 처럼 Node 가 켜진 채 실패한 Machine 은 지금처럼 Node 가 Ready 일 때만 센다.
@@ -360,7 +360,7 @@
 
 **왜**: M5.17 에서 남긴 것. provider 가 컨트롤러에 등록되지 않았거나 `CanPowerOn` 이 false 인 Machine 에 wake-now 가 붙으면, 컨트롤러는 Warning Event(`UnknownProvider`, `CannotPowerOn`) 하나만 내고 상태를 바꾸지도 다시 보지도 않았다. 그 Machine 은 `Off`·wake-now 로 남아 `maxNodes` 자리를 쥐었다. `PowerOnSucceeded=False` 가 없어 scale-up 은 그것을 진행 중인 깨우기로 읽었고, 그 Machine 이 들어맞는 파드에는 어느 풀의 Machine 도 깨우지 않았다. 재시도 한도도 닿지 않아 사람이 wake-now 를 지울 때까지 그대로였다. CRD 가 provider 를 `wol` 로만 받아 지금은 닿지 않는 경로지만, Phase 2 에서 provider 가 늘면 살아난다.
 
-- [x] **같은 실패 경로** — 등록 안 된 provider 와 `CanPowerOn=false` 를 power-on 에러로 돌려주는 판정 하나(`powerOn`)를 두고, `Off` 의 켜기와 Booting 중 재전송이 함께 쓴다. 그래서 다른 켜기 실패처럼 `PowerOnSucceeded=False`(reason `PowerOnFailed`), 15초 재시도, 한도 뒤 `Failed`(reason `PowerOnTimeout`)·wake-now 제거, 그 뒤 boot timeout 동안 자리 유지를 따른다.
+- [x] **같은 실패 경로** — 등록 안 된 provider 와 `CanPowerOn=false` 를 power-on 에러로 돌려주는 판정 하나(`powerOn`)를 두고, `Off` 의 켜기와 Booting 중 재전송이 함께 쓴다. 그래서 다른 켜기 실패처럼 `PowerOnSucceeded=False`(reason `PowerOnFailed`), 15초 재시도, 한도 뒤 `Failed`(reason `PowerOnTimeout`)·wake-now 제거, 그 뒤 boot timeout 동안 자리 유지를 따른다. 이 경로는 `Off` 의 켜기 실패다. Booting 중 재전송의 실패는 로그와 메트릭만 남기고 boot timeout 을 따른다.
 - [x] **곧바로 `Failed` 로 보내지 않음** — 등록은 다음 롤아웃에 바뀔 수 있다(롤백, 이미지보다 먼저 올라간 CRD). `Failed` 는 사람이 푸는 종료 상태라, 일시 어긋남을 영구 실패로 만들지 않도록 M5.17 의 한도를 그대로 쓴다.
 - **동작 변화**: Warning Event reason `UnknownProvider`·`CannotPowerOn` 이 없어지고 `PowerOnFailed` 가 난다(메시지 `power-on failed: no power provider registered for "<이름>"` 또는 `power-on failed: provider "<이름>" cannot power on`). 첫 시도부터 `PowerOnSucceeded=False` 가 남고 `onp_power_on_total{result="error"}` 가 재시도마다 오른다. 그 Machine 이 들어맞는 파드는 같은 풀이나 다른 풀의 다른 Machine 이 곧바로 받는다. `maxNodes` 를 채운 풀에서는 `ScaleUpBlocked` 메시지에 그 Machine 이름이 나오고, 다른 Machine 이 깨워지기까지 한도 + boot timeout(기본 40분)이 걸린다. Booting 중에 provider 가 사라진 Machine 도 재전송마다 error 로 센다(전에는 세지 않았다).
 - **하지 않은 것**: 이 경우는 켜기 명령을 한 번도 보내지 않아 `Failed` 뒤 boot timeout 창이 필요 없지만 그대로 둔다(자리를 더 오래 잡는 쪽으로만 틀린다). 레지스트리는 실행 중 바뀌지 않으므로 15초 재시도는 헛수고다. scale-up 이 provider 를 보고 후보를 거르는 것은 하지 않았다. 사람이 붙인 wake-now 는 그것으로 막지 못하고, 이 수정 뒤에는 scale-up 이 그런 Machine 을 한 번 골라도 다음 판단에서 다른 Machine 으로 넘어간다.
@@ -399,6 +399,7 @@
 - [ ] 배치 스케줄링 + bin-packing (여러 pending 파드 → 최소 노드 집합)
 - [ ] `WhenUnderutilized` consolidation (Karpenter 스타일)
 - [ ] **IPMI provider** (full bidirectional: PowerOn / PowerOff / PowerStatus)
+  - [ ] BMC provider 를 넣기 전에 Booting 중 `PowerOn` 재전송을 마지막 전송 시각 기준으로 제한한다. 지금은 reconcile 마다 보내 wake 한 번에 4~5번 나가고, 호출이 초 단위인 BMC 에서는 worker 하나가 막혀 다른 Machine 의 reconcile 이 늦어진다. 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정). 전송 시각을 `status` 에만 적으면 부족하다: 두 번째 reconcile 이 첫 번째 직후에 시작하면 캐시에 그 값이 아직 없다.
 - [ ] Prometheus / Grafana 샘플 대시보드
 - [ ] CRD validation webhook (capacity 음수, 충돌 selector, 잘못된 provider config 등)
 - [ ] 부트 실패 retry / backoff 정책

@@ -560,9 +560,14 @@ func (r *MachineReconciler) failBoot(ctx context.Context, m *v1alpha1.Machine, r
 // a resend the boot would run out the clock into Failed. A power-on is a no-op on
 // a board that is already on, so repeating it is safe.
 //
-// ponytail: resends on every Booting reconcile past the first poll interval
-// (~bootPollInterval apart in practice); add a status.lastPowerOnTime anchor if a
-// provider ever needs a real rate limit.
+// ponytail: this does not rate-limit. It only checks that bootPollInterval has
+// passed since BootStartTime, so every Booting reconcile after that sends a
+// command, including Node-event reconciles (the Node watch has no predicate).
+// On real wakes the commands were 4-5 per wake, as close as 27-50ms when the
+// kubelet registers the Node. WoL ignores the extras; a BMC provider must not
+// get them (see ROADMAP Phase 2). The fix is a named predicate keyed on the last
+// send time. Writing it to status alone is not enough: a second reconcile can
+// start right after the first, before the cache holds the new value.
 func (r *MachineReconciler) resendPowerOn(ctx context.Context, m *v1alpha1.Machine) {
 	if m.Status.BootStartTime == nil || r.Clock.Since(m.Status.BootStartTime.Time) < bootPollInterval {
 		return
