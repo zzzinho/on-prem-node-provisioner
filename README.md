@@ -293,6 +293,9 @@ kubectl get events --field-selector involvedObject.kind=Machine
 - **깨운 노드에 파드가 스케줄되지 않음**
   - 파드가 요구하는 라벨이 Node 에 있는지 확인합니다. ONP 는 `template.labels`·`Machine.spec.labels` 에 선언한 라벨만 붙이고, 손으로 단 라벨은 지우지 않습니다.
   - cordon 이 남아 있다면 누가 건 것인지 봅니다. ONP 는 자기가 건 cordon(`onp.io/cordoned-by-onp` 어노테이션)만 풉니다.
+- **`CapacityDrift` 경고**: `Machine.spec.capacity` 가 Node 가 보고하는 allocatable 과 다르다는 뜻입니다. ONP 는 고치지 않으니 `kubectl get node <이름> -o jsonpath='{.status.allocatable}'` 를 보고 spec 을 맞춥니다.
+  - cpu·memory 같은 기본 자원은 깨운 노드가 Ready 가 될 때 비교합니다. memory 는 같은 기기에서도 부팅마다 몇 Ki 씩 달라 1Mi 차이까지는 경고하지 않습니다.
+  - `nvidia.com/gpu` 같은 확장 자원은 노드가 `Draining` 으로 들어갈 때 비교합니다. device plugin 은 Node 가 Ready 가 된 뒤에 등록하기 때문입니다. 이 경고는 노드가 켜져 있던 동안 장치가 끝내 잡히지 않았거나 개수가 다르다는 뜻입니다. fit 은 선언한 확장 자원을 그대로 믿으므로, 그 Machine 이 쓸 수 없는 장치를 요구하는 파드 때문에 계속 깨워질 수 있습니다.
 - **자동 scale-down 이 일어나지 않음**
   - `disruption.consolidationPolicy: WhenEmpty` 와 `consolidateAfter` 가 둘 다 설정돼 있는지 확인합니다.
   - `minNodes`, `onp.io/always-on`, `onp.io/do-not-disrupt`, `cooldown.scaleDown` 이 막고 있을 수 있습니다. `ScaleDownBlocked` Event 에 이유가 나옵니다.

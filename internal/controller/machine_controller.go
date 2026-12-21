@@ -402,7 +402,7 @@ func (r *MachineReconciler) reconcileBooting(ctx context.Context, m *v1alpha1.Ma
 
 // promoteToReady moves a Machine whose Node is Ready into Ready: it lifts a cordon
 // ONP placed on a prior scale-down, stamps the pool template and Machine labels
-// onto the Node, warns on capacity drift, and clears the one-shot wake trigger.
+// onto the Node, warns on native capacity drift, and clears the one-shot wake trigger.
 // A template the API server rejects is a configuration error no retry can fix,
 // so it fails the Machine instead of leaving it Booting — a Booting Machine holds
 // back every other wake that would fit the same pod.
@@ -429,9 +429,11 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 		}
 		return ctrl.Result{}, err
 	}
-	// Compare declared capacity to what the now-Ready Node reports, to warn (not
-	// auto-correct) on operator drift in the spec.capacity source of truth.
-	drift, err := r.capacityDrift(ctx, m)
+	// Compare declared native capacity to what the now-Ready Node reports, to warn
+	// (not auto-correct) on operator drift in the spec.capacity source of truth.
+	// Extended resources wait for startDraining: a device plugin registers after
+	// the Node turns Ready.
+	drift, err := r.capacityDrift(ctx, m, isNativeResource)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -624,9 +626,9 @@ func (r *MachineReconciler) reconcileReady(ctx context.Context, m *v1alpha1.Mach
 	return ctrl.Result{}, nil
 }
 
-// startDraining moves a Ready Machine into Draining in response to drain-now and
-// clears the one-shot trigger. The cordon -> evict -> power-off path runs from
-// reconcileDraining.
+// startDraining moves a Ready Machine into Draining in response to drain-now,
+// warns on drift in its declared extended resources, and clears the one-shot
+// trigger. The cordon -> evict -> power-off path runs from reconcileDraining.
 //
 // It is the single gate into the power-off path — manual drain-now and automatic
 // scale-down both arrive here — so it is where an always-on Node is refused: the
@@ -643,6 +645,13 @@ func (r *MachineReconciler) startDraining(ctx context.Context, m *v1alpha1.Machi
 			m.Spec.NodeName, v1alpha1.LabelAlwaysOn, v1alpha1.LabelAlwaysOnValue)
 		return ctrl.Result{}, r.removeDrainAnnotation(ctx, m)
 	}
+	// Declared extended resources are compared as the node leaves service: by now
+	// its device plugins have had the whole time it was up to register, so one
+	// still missing is real, and the fit wakes this Machine on the declaration.
+	drift, err := r.capacityDrift(ctx, m, isExtendedResource)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	now := metav1.NewTime(r.Clock.Now())
 	m.Status.State = v1alpha1.MachineStateDraining
@@ -652,6 +661,11 @@ func (r *MachineReconciler) startDraining(ctx context.Context, m *v1alpha1.Machi
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonDraining,
 		"draining Node %q before power-off", m.Spec.NodeName)
+	if drift != "" {
+		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonCapacityDrift,
+			"declared spec.capacity differs from Node %q allocatable as it leaves service: %s (fit trusts the declared count of an extended resource; reconcile this by hand)",
+			m.Spec.NodeName, drift)
+	}
 	// Clear the one-shot trigger so a stale "true" does not re-drain a node the
 	// operator later wakes, mirroring wake-now.
 	if err := r.removeDrainAnnotation(ctx, m); err != nil {
@@ -1131,38 +1145,6 @@ func mergeTaint(taints []corev1.Taint, t corev1.Taint) ([]corev1.Taint, bool) {
 		return taints, true
 	}
 	return append(taints, t), true
-}
-
-// capacityDrift compares the Machine's declared spec.capacity to the allocatable
-// its backing Node reports once Ready — what the scheduler actually places pods
-// against, after kubelet reservations — returning a human-readable summary of
-// every resource that differs (or "" when none do). It does not correct anything
-// — a mismatch may be the operator's intent — it only gives the caller a string
-// to warn with (DESIGN.md 3.2).
-func (r *MachineReconciler) capacityDrift(ctx context.Context, m *v1alpha1.Machine) (string, error) {
-	if len(m.Spec.Capacity) == 0 || m.Spec.NodeName == "" {
-		return "", nil
-	}
-	var node corev1.Node
-	if err := r.Get(ctx, types.NamespacedName{Name: m.Spec.NodeName}, &node); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("get node %q for capacity drift: %w", m.Spec.NodeName, err)
-	}
-	var diffs []string
-	for name, declared := range m.Spec.Capacity {
-		actual, ok := node.Status.Allocatable[name]
-		if !ok {
-			diffs = append(diffs, fmt.Sprintf("%s declared %s, Node reports none", name, declared.String()))
-			continue
-		}
-		if declared.Cmp(actual) != 0 {
-			diffs = append(diffs, fmt.Sprintf("%s declared %s, Node reports %s", name, declared.String(), actual.String()))
-		}
-	}
-	sort.Strings(diffs)
-	return strings.Join(diffs, "; "), nil
 }
 
 // setCordon patches the Node's spec.unschedulable to the given value, stamping or
