@@ -379,6 +379,19 @@
 - **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`). 컨트롤러는 이미 nodepools `get` 권한이 있다.
 - [ ] **검증** — 실클러스터: 전원 사이클 몇 번 동안 `controller_runtime_reconcile_errors_total{controller="nodepool"}` 가 0 으로 남고 `Membership` Event 가 개수 변화마다 한 번인지. maxNodes=1 풀에서 깨운 Machine 을 `BootTimeout` 으로 `Failed` 로 만든 뒤(틀린 MAC, 짧은 `--boot-timeout`) 막힌 파드의 `ScaleUpBlocked` 에 그 이름과 풀리는 시각이 나오고, 창 안에서 Event 가 하나로 묶이는지.
 
+### M5.21 — 깨울 때마다 나던 `CapacityDrift` (차트 0.8.6)
+
+**왜**: 실클러스터에서 GPU Machine 을 깨울 때마다 Ready 순간 `CapacityDrift` 가 났다. 원인은 둘이다. device plugin 은 Node 가 Ready 가 된 뒤 30~90초에 `nvidia.com/gpu` 를 등록해, Ready 순간에는 0 이었다(실기 부팅 4번 모두, Prometheus 측정). 같은 기기·같은 커널에서도 allocatable memory 가 부팅마다 몇 Ki 씩 달랐다(16128660Ki, 16128668Ki, 16128672Ki). 매번 나는 경고는 진짜 불일치까지 무시하게 만든다.
+
+- [x] **확장 자원은 drain 시작 때** — 선언한 확장 자원(fit 과 같은 `isExtendedResource`)은 Ready 때 비교하지 않고 `Ready → Draining`(`startDraining`) 때 비교한다. 자동 scale-down 은 Ready 뒤 2분(readySettle)과 `consolidateAfter` 가 지나야 drain 을 시작하므로 device plugin 이 등록할 시간이 있었다. 그때도 없거나 다르면 진짜 차이다. fit 은 선언한 확장 자원에 상한을 걸지 않아, 장치가 끝내 잡히지 않는 Machine 을 GPU 파드 때문에 계속 깨운다. 이 경고가 그것을 알리는 신호다.
+- [x] **버린 자리** — Ready 순간에 0 이면 건너뛰기: Ready 순간에는 늘 0 이라 확장 자원 검사가 사실상 사라진다. Ready 뒤 일정 시간에 다시 비교: 그 시각에는 전이가 없어 "한 번" 을 기억할 status 필드가 필요하거나(CRD 변경), Node 가 바뀔 때마다 다시 낸다. `Off` 로 가며 Node 스냅숏을 찍을 때(`releaseNode`): `nodeRetention: Delete` 풀에만 있고, Node 가 이미 NotReady 라 꺼지는 중에 device plugin 이 kubelet 보다 먼저 멈췄으면 0 이 남을 수 있다.
+- [x] **memory 는 1Mi 까지** — `allocatableNoise`. 실측 흔들림은 12Ki 다. 비율(예: 0.1%)은 큰 노드에서 수백 Mi 가 되어 kubelet 예약 변경 같은 실제 변화를 덮으므로 고정값을 골랐다. cpu 등 나머지 자원은 정확히 비교한다. 15Gi 선언에 약 15.38Gi 보고(2.5%), 4코어·8Gi 선언에 20코어·62Gi 보고는 그대로 경고한다.
+- [x] **판정 분리** — `capacity_drift.go`: 비교할 자원을 고르는 판정(`isNativeResource`·`isExtendedResource`), 요약(`allocatableDrift`), 자원별 허용 차이(`sameAllocatable`). 메시지에 매번 바뀌는 값이 없어 반복은 Event 하나로 묶인다.
+- **동작 변화**: Ready 때의 `CapacityDrift` 에 확장 자원이 빠지고, memory 1Mi 이하 차이가 빠진다. 선언한 확장 자원이 다르면 `Draining` Event 바로 뒤에 `CapacityDrift`(메시지 `declared spec.capacity differs from Node "<이름>" allocatable as it leaves service: nvidia.com/gpu declared 1, Node reports 0 (...)`)가 난다. 확장 자원을 선언한 Machine 은 drain 을 시작할 때 Node 를 캐시에서 한 번 더 읽는다. fit, 상태 전이는 바뀌지 않는다.
+- **하지 않은 것**: drain 되지 않는 노드(계속 바쁜 노드, always-on)는 확장 자원을 비교하지 않는다. Ready 직후 device plugin 등록 전에 수동 drain-now 를 걸면 확장 자원 경고가 거짓으로 날 수 있다. 1Mi 보다 크게 흔들리는 기기는 아직 보지 못했다.
+- **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`).
+- [ ] **검증** — 실클러스터: GPU Machine 을 몇 번 깨워 Ready 때 `CapacityDrift` 가 나지 않는지(spec.capacity 의 memory 를 Node allocatable 과 1Mi 안으로 맞춘 뒤). drain 시작 때 GPU 가 등록돼 있으면 경고가 없는지. device plugin 을 막은 채(예: 그 노드에서 DaemonSet 을 빼고) 깨운 뒤 drain 하면 `Draining` 뒤에 `nvidia.com/gpu declared 1, Node reports 0` 이 나는지.
+
 ---
 
 ## Phase 2 — 운영성

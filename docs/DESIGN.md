@@ -227,7 +227,7 @@ status:
 
 #### 핵심 트레이드오프
 
-**`capacity` 를 spec에 두는 것.** 가장 자연스러운 자리는 `status` 다 — 실제 capacity는 노드가 켜진 뒤 kubelet이 보고하는 값이다. 그러나 ONP의 핵심 결정(fit check)은 **노드가 꺼진 상태에서** 일어난다. 꺼진 노드에서 status는 stale 하거나 비어 있다. 그래서 spec에 두고 **운영자가 정확히 적는 것**을 source of truth로 삼는다. 비용은 명백하다: 사람이 잘못 적으면 컨트롤러가 잘못된 fit 결정을 내린다. 이를 보완하려고 노드가 Ready 된 뒤 `Node.Status.Allocatable` 과 비교해 어긋나면 Event/Condition으로 경고한다 (자동 수정은 하지 않는다 — 운영자의 의도일 수 있으므로).
+**`capacity` 를 spec에 두는 것.** 가장 자연스러운 자리는 `status` 다 — 실제 capacity는 노드가 켜진 뒤 kubelet이 보고하는 값이다. 그러나 ONP의 핵심 결정(fit check)은 **노드가 꺼진 상태에서** 일어난다. 꺼진 노드에서 status는 stale 하거나 비어 있다. 그래서 spec에 두고 **운영자가 정확히 적는 것**을 source of truth로 삼는다. 비용은 명백하다: 사람이 잘못 적으면 컨트롤러가 잘못된 fit 결정을 내린다. 이를 보완하려고 노드가 켜져 있을 때 `Node.Status.Allocatable` 과 비교해 어긋나면 Warning Event(`CapacityDrift`)로 경고한다 (자동 수정은 하지 않는다 — 운영자의 의도일 수 있으므로). 매번 나는 경고는 진짜 불일치까지 무시하게 만들므로, 자원마다 값이 의미 있는 때 한 번 비교한다(0.8.6). kubelet 이 직접 보고하는 기본 자원(cpu·memory 등)은 Ready 가 될 때, 선언된 확장 자원(`nvidia.com/gpu`)은 `Ready → Draining` 때다. device plugin 은 Node 가 Ready 가 된 뒤에 등록하므로(실기 부팅 4번 모두 30~90초 뒤) Ready 순간의 확장 자원은 늘 0 이거나 없다. drain 이 시작될 때는 노드가 켜져 있던 동안 등록할 시간이 있었으므로, 그때도 없거나 다르면 진짜 차이다. memory 는 같은 기기·같은 커널에서도 부팅마다 몇 Ki 씩 달라(16128660Ki~16128672Ki) 1Mi 차이까지는 같다고 본다. 비율이 아닌 고정값이라 큰 노드에서도 kubelet 예약 변경 같은 실제 변화를 덮지 않는다. 나머지 자원은 정확히 비교한다.
 
 다만 꺼진 노드도 기본값(`nodeRetention: Retain`)에서는 **Node 객체가 남는다**. 그래서 fit 은 spec 만이 아니라 그 객체에서 남는 사실을 함께 쓴다(0.7.0). 라벨(`kubernetes.io/os`·`arch`, GFD/NFD 라벨)과 운영자가 건 cordon·taint 는 부팅 뒤에도 그대로라 가상 노드에 옮긴다(`node.kubernetes.io/*` 수명주기 taint 와 ONP 자신의 cordon 은 뺀다). 용량은 기본 자원(cpu·memory 등)만 spec 과 마지막 보고 allocatable 중 작은 값을 쓴다 — 선언된 확장 자원(`nvidia.com/gpu`)은 device plugin 이 등록 전·종료 직후 0 을 보고할 수 있어 상한을 걸지 않는다. spec 에 없는 자원은 Node 값을 쓰고, 노드에 배정된 채 남은 파드(DaemonSet 등)의 요청량을 뺀다. 파드가 마운트한 PV 의 node affinity 도 판정에 넣는다.
 
@@ -450,6 +450,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 | 같은 Node 를 가리키는 Machine 둘 이상 | 모든 전원 동작 정지 + `DuplicateNode` Event, 1분마다 재확인 | `spec.nodeName` 은 불변이라 생성 시점의 중복만 가능 |
 | 풀 template 을 API 가 거절 (잘못된 라벨 값 등) | `TemplateRejected` 로 `Failed` + Event (wake-now 제거) | taint 는 key+effect 로 병합하므로 값 변경은 거절되지 않음 |
 | 노드는 켜져 있는데 Machine 은 `Off` | 전원 명령 없이 `Ready` 로 편입 + `Adopted` Event | NodeLost 뒤 복구, 수동 power-on, 이미 켜진 노드 위에 Machine 생성 |
+| `spec.capacity` 가 Node allocatable 과 다름 | `CapacityDrift` Warning Event 만. 기본 자원은 Ready 때, 선언된 확장 자원은 `Ready → Draining` 때 비교. memory 는 1Mi 까지 같다고 본다(0.8.6) | 자동 수정 없음. fit 은 기본 자원에 spec 과 마지막 보고값 중 작은 값을 쓰지만 확장 자원은 선언을 믿으므로, 확장 자원 경고는 그 Machine 이 쓸 수 없는 장치 때문에 깨워질 수 있다는 뜻. drain 이 device plugin 등록 전에 시작되면(Ready 직후 수동 drain-now) 거짓 경고가 날 수 있고, drain 되지 않는 노드는 확장 자원을 비교하지 않는다 |
 | 깨운 노드가 Ready 인데 파드가 아직 못 뜸 | Ready 후 2분(readySettle) 동안은 같은 파드를 위해 다른 Machine 을 깨우지 않고, scale-down 도 그 노드를 빈 노드로 판정하지 않음(0.8.2) | GPU device plugin 등록 지연 등. 두 컨트롤러가 같은 상수·같은 기준(Ready condition 의 `lastTransitionTime`)을 쓴다. 고정 창이라 그보다 오래 막히는 원인은 fit 정확도 작업 대상 |
 | drain 중 노드에 always-on 라벨 | drain 중단, ONP cordon 해제, `Ready` 로 복귀 + `DrainRefused` Event | shutdown-agent 도 always-on 노드에는 배치되지 않음 |
 
