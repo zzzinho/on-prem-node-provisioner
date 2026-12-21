@@ -61,10 +61,11 @@ func TestRepeatedEvents(t *testing.T) {
 	}
 }
 
-// TestRepeatedEventsConcurrent: reconcilers of several controllers send through
-// one gate at the same time. Of many concurrent calls for the same Event, one
-// reaches the recorder; calls for different Events do not hold each other back.
-// Run with -race: the gate's map is shared by every caller.
+// TestRepeatedEventsConcurrent: one gate may be called from several goroutines
+// at once (each controller has its own gate, and a controller run with more than
+// one worker reconciles concurrently). Of many concurrent calls for the same
+// Event, one reaches the recorder; calls for different Events do not hold each
+// other back. Run with -race: the gate's map is shared by its callers.
 func TestRepeatedEventsConcurrent(t *testing.T) {
 	t.Parallel()
 
