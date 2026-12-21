@@ -711,10 +711,12 @@ func TestScaleDownMembersOfPool(t *testing.T) {
 	}
 }
 
-// TestScaleDownAnnouncesHoldOnce: a hold re-checked every requeue is announced
-// once, not on every pass — so it cannot exhaust the Machine's Event budget —
-// and announced again once it has lifted and come back.
-func TestScaleDownAnnouncesHoldOnce(t *testing.T) {
+// TestScaleDownAnnouncesHoldEveryInterval: a hold re-checked every requeue is
+// announced when it starts and then once every eventRepeatInterval while it
+// lasts — so it cannot exhaust the Machine's Event budget, and does not drop out
+// of view when its Event expires. A hold that lifts and comes back inside the
+// interval is not announced again: its Event from moments ago still stands.
+func TestScaleDownAnnouncesHoldEveryInterval(t *testing.T) {
 	after := 5 * time.Minute
 	empty := scaleDownBase
 	m := sdMachine("node-a", v1alpha1.MachineStateReady, &empty)
@@ -745,9 +747,14 @@ func TestScaleDownAnnouncesHoldOnce(t *testing.T) {
 	reconcileSD(t, r, "node-a")
 	setSDState(v1alpha1.MachineStateReady)
 	reconcileSD(t, r, "node-a")
+	if got := len(rec.Events); got != 0 {
+		t.Errorf("events after the hold came back inside the interval = %d, want 0", got)
+	}
 
+	clk.SetTime(clk.Now().Add(eventRepeatInterval))
+	reconcileSD(t, r, "node-a")
 	if got := len(rec.Events); got != 1 {
-		t.Errorf("events after the hold came back = %d, want 1 new announcement", got)
+		t.Errorf("events once the interval has passed = %d, want 1 repeat", got)
 	}
 }
 
