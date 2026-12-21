@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,5 +58,52 @@ func TestRepeatedEvents(t *testing.T) {
 				t.Errorf("Events sent = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+// TestRepeatedEventsConcurrent: one gate may be called from several goroutines
+// at once (each controller has its own gate, and a controller run with more than
+// one worker reconciles concurrently). Of many concurrent calls for the same
+// Event, one reaches the recorder; calls for different Events do not hold each
+// other back. Run with -race: the gate's map is shared by its callers.
+func TestRepeatedEventsConcurrent(t *testing.T) {
+	t.Parallel()
+
+	const (
+		messages = 8
+		callers  = 16
+	)
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	obj := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "a", UID: "uid-a"}}
+	rec := record.NewFakeRecorder(messages * callers)
+	var gate repeatedEvents
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for m := range messages {
+		for range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				gate.Event(rec, now, obj, corev1.EventTypeWarning, "PowerOnFailed", fmt.Sprintf("message %d", m))
+			}()
+		}
+	}
+	close(start)
+	wg.Wait()
+	close(rec.Events)
+
+	got := map[string]int{}
+	for e := range rec.Events {
+		got[e]++
+	}
+	if len(got) != messages {
+		t.Errorf("distinct Events sent = %d, want %d: %v", len(got), messages, got)
+	}
+	for e, n := range got {
+		if n != 1 {
+			t.Errorf("Event %q sent %d times, want 1", e, n)
+		}
 	}
 }
