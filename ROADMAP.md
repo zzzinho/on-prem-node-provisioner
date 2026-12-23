@@ -225,7 +225,7 @@
 **왜**: on-demand 노드(desktop) 실하드웨어 전원 사이클(2026-10-05)에서 두 결함이 드러났다. ① eviction 이 받아들여지는 순간 종료 중(Terminating) 파드를 워크로드에서 빼서, `Draining`·`DrainSucceeded`·전원 차단이 같은 초에 일어났다 — 파드의 graceful 종료(preStop, `terminationGracePeriodSeconds`)를 기다리지 않고 OS 를 내림. ② `ShuttingDown → Off` 는 Node NotReady(=kubelet 정지) 시점이라 OS 종료 완료보다 앞선다. Pending 파드 때문에 scale-up 이 Off 직후(+60초) 깨웠고, 아직 S5 에 못 들어간 보드가 매직 패킷을 버려 boot-timeout(10분) → `Failed` 로 끝났다.
 
 - [x] **drain 이 종료 중 파드를 기다림** — `isWorkload` 가 Terminating 파드도 노드를 차지하는 것으로 센다(`kubectl drain` 의 wait-for-delete 와 같은 의미). `isDrainable` 은 이미 종료 중인 파드를 다시 evict 하지 않는다. 영영 안 사라지면 기존 drain timeout → `Failed` + uncordon 이 backstop. scale-down 의 empty 판정도 같은 정의를 써서 파드가 실제로 사라진 뒤에 타이머를 시작한다.
-- [x] **Booting 중 PowerOn 재전송** — Node 가 아직 Ready 가 아니면 `BootStartTime` 뒤 첫 폴링 간격(15초)이 지난 시점부터 Booting reconcile 이 돌 때마다 `PowerOn` 을 다시 보낸다. 마지막으로 보낸 시각은 보지 않으므로 15초 requeue 말고 Node 이벤트로 도는 reconcile 도 명령을 보낸다(wake 한 번에 4~5번, Node 등록 순간에는 21~50ms 간격 두 번). 켜진 보드에 power-on 은 no-op 이라 안전, CRD 변경 없음. `Failed` 이후 재시도는 여전히 Phase 2.
+- [x] **Booting 중 PowerOn 재전송** — Node 가 아직 Ready 가 아니면 `BootStartTime` 뒤 첫 폴링 간격(15초)이 지난 시점부터 Booting reconcile 이 돌 때마다 `PowerOn` 을 다시 보낸다. 마지막으로 보낸 시각은 보지 않으므로 15초 requeue 말고 Node 이벤트로 도는 reconcile 도 명령을 보낸다(wake 한 번에 4~6번, Node 등록 순간에는 21~50ms 간격으로 두세 번). 켜진 보드에 power-on 은 no-op 이라 안전, CRD 변경 없음. `Failed` 이후 재시도는 여전히 Phase 2.
 - [x] **검증** — 실하드웨어 (2026-10-05, 차트 0.6.2, desktop 이 S5 로 ~40분 꺼진 뒤 `Failed → Off` 복구 + wake-now). 08:23:48 첫 `PowerOn` → 08:24:03·08:24:18 재전송(15초 간격) → 08:24:20 Node Ready + `Uncordoned`. 재전송은 부팅 중 무해함을 확인(이번엔 첫 패킷으로 깨어남). drain 대기 수정은 단위 테스트로 커버, 실하드웨어 drain 은 다음 전원 사이클에서 확인.
 - [x] **drain 대기 실하드웨어 확인** (2026-10-05) — drain-now → 기존 decode 파드가 09:03:48 에 사라진 뒤 09:03:56 `DrainSucceeded`(0.6.1 에선 eviction 과 같은 초). Off 7초 뒤 자동 wake 의 첫 패킷은 버려졌고(부팅 89초, 정상 32초) 15초 간격 재전송으로 `Failed` 없이 Ready.
 
@@ -394,8 +394,9 @@
 - **동작 변화**: Ready 때의 `CapacityDrift` 에 확장 자원이 빠지고, memory 1Mi 이하 차이가 빠진다. 선언한 확장 자원이 다르면 `Draining` Event 바로 뒤에 `CapacityDrift`(메시지 `declared spec.capacity differs from Node "<이름>" allocatable as it leaves service: nvidia.com/gpu declared 1, Node reports 0 (...)`)가 난다. 확장 자원을 선언한 Machine 은 drain 을 시작할 때 Node 를 캐시에서 한 번 더 읽는다. fit, 상태 전이는 바뀌지 않는다.
 - **하지 않은 것**: drain 되지 않는 노드(계속 바쁜 노드, always-on)는 확장 자원을 비교하지 않는다. Ready 직후 device plugin 등록 전에 수동 drain-now 를 걸면 확장 자원 경고가 거짓으로 날 수 있다. 1Mi 보다 크게 흔들리는 기기는 아직 보지 못했다.
 - **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. 이미지와 차트 버전만(Argo CD 면 `targetRevision`).
-- **수정 전 실기 관찰 (2026-12-21, 0.8.5)**: Ready 때 난 경고 원문은 `memory declared 15Gi, Node reports 16128672Ki; nvidia.com/gpu declared 1, Node reports 0`. Ready 때 Node 의 `nvidia.com/gpu` allocatable 은 0 이었다. 한 번은 Ready 순간에 0 이고 31초 뒤 1 이 됐다. 다른 한 번은 Ready 15초 뒤에 0, 2분 50초 뒤에 1 이었다(그 사이 언제 바뀌었는지는 재지 않았다). memory allocatable 은 두 번 모두 16128672Ki 였다. 이 수정의 전제(장치 플러그인은 Ready 뒤에 등록된다)를 실기에서 다시 확인한 것이다. 수정 뒤 동작은 아직 실기에서 보지 않았다.
-- [ ] **검증** — 실클러스터: GPU Machine 을 몇 번 깨워 Ready 때 `CapacityDrift` 가 나지 않는지(spec.capacity 의 memory 를 Node allocatable 과 1Mi 안으로 맞춘 뒤). drain 시작 때 GPU 가 등록돼 있으면 경고가 없는지. device plugin 을 막은 채(예: 그 노드에서 DaemonSet 을 빼고) 깨운 뒤 drain 하면 `Draining` 뒤에 `nvidia.com/gpu declared 1, Node reports 0` 이 나는지.
+- **수정 전 실기 관찰 (2026-12-21, 0.8.5)**: Ready 때 난 경고 원문은 `memory declared 15Gi, Node reports 16128672Ki; nvidia.com/gpu declared 1, Node reports 0`. Ready 때 Node 의 `nvidia.com/gpu` allocatable 은 0 이었다. 한 번은 Ready 순간에 0 이고 31초 뒤 1 이 됐다. 다른 한 번은 Ready 15초 뒤에 0, 2분 50초 뒤에 1 이었다(그 사이 언제 바뀌었는지는 재지 않았다). memory allocatable 은 두 번 모두 16128672Ki 였다. 이 수정의 전제(장치 플러그인은 Ready 뒤에 등록된다)를 실기에서 다시 확인한 것이다.
+- [x] **검증** — 2026-12-23, 0.8.6, 선언 memory `15750Mi`, GPU 1. 깨우기 한 번에서 `CapacityDrift` 는 0건이었다. Ready 순간 Node 는 memory 16128668Ki, `nvidia.com/gpu` 0 을 보고했다(0.8.5 가 경고하던 조건이다). GPU 는 Ready 41초 뒤 1 이 됐고, 12분 뒤 자동 scale-down 이 drain 을 시작할 때도 1 이었다.
+- [ ] **검증 (남음)** — device plugin 을 막은 채(예: 그 노드에서 DaemonSet 을 빼고) 깨운 뒤 drain 하면 `Draining` 뒤에 `nvidia.com/gpu declared 1, Node reports 0` 이 나는지.
 
 ### M5.22 — 반복 Event 에 밀려 버려지던 `PowerOnTimeout` (차트 0.8.6)
 
@@ -409,8 +410,9 @@
 - **동작 변화**: 위 여덟 Event 는 처음과 메시지가 바뀔 때 곧바로, 같은 조건이 이어지면 5분마다 난다. Event 의 count 는 시도 횟수가 아니다(시도는 로그·`onp_power_on_total{result="error"}`·condition). 기본 한도에서 `PowerOnTimeout` 이, 한도 즈음 바뀐 `ScaleUpBlocked` 메시지가 닿는다. scale-down 보류는 이어지는 동안 5분마다 다시 나고, 보류가 풀렸다가 5분 안에 같은 메시지로 돌아오면 다시 나지 않는다(조금 전 Event 가 남아 있다). 반복을 막는 기억은 컨트롤러 메모리에만 있어 재시작 뒤 첫 반복은 곧바로 나간다. 상태 전이, fit, 켜기·끄기 명령의 시점은 바뀌지 않는다.
 - **하지 않은 것**: shutdown-agent 의 `PowerOffFailed` 는 실패마다 백오프로 다시 나지만 출처가 달라 컨트롤러 예산을 쓰지 않고, shutdown timeout(5분) 안에 약 16번이라 자기 예산(25)도 넘지 않는다. `Adopted` 는 Node 템플릿 쓰기가 실패하면 백오프 재시도마다 다시 나지만 전이 Event 라 두었다. `InvalidSelector` 는 NodePool 이 바뀔 때와 재동기(10시간)마다라 두었다. `maxNodes` 에 닿은 풀이 둘 이상이면 `ScaleUpBlocked` 메시지가 캐시 목록 순서에 따라 마지막 풀의 것이 되어, 메시지가 re-check 마다 오갈 수 있다(코드로 추론, 관찰하지 않았다). 반복 기억이 메시지째 세므로 예산은 메시지 수만큼만 쓴다. 한 Machine 에 같은 종류(Warning·Normal)의 반복 조건이 둘 이상 함께 이어지면 5분마다 들어오는 것보다 많이 써서 예산이 준다. 둘이면 약 2시간 뒤 바닥난다. 둘이 함께 이어지는 경우는 켜기 실패 중의 `NodeRetained`·`NodeDeleteFailed` 이고, 켜기 실패는 기본 한도(30분)에서 끝나 재생 테스트에서 종료 Event 가 닿았다. 한도를 2시간보다 길게 잡고 Node 도 남기는 경우는 확인하지 않았다.
 - **업그레이드**: CRD·RBAC·컨트롤러 인자 무변. M5.21 과 함께 0.8.6 에 들어간다.
-- **수정 전 실기 관찰 (2026-12-21, 0.8.5)**: M5.17 의 "관찰되지 않은 것" 이 수정 전 동작의 실기 증거다. 기본 한도(30분)에서 `PowerOnTimeout` Event 가 API 서버에 나타나지 않았고 `PowerOnFailed` 는 122번 가운데 30번만 닿았다. 0.8.6 에서는 아직 보지 않았다.
-- [ ] **검증** — 실클러스터: maxNodes=1 풀에서 wol-agent 를 0으로 줄이고 기본 한도(30분)로 깨운다. `kubectl get events -w` 를 먼저 걸어 `PowerOnFailed` 가 처음과 5분마다 나는지, 30분에 `PowerOnTimeout` 이 나는지, 막힌 파드의 `ScaleUpBlocked` 가 `Failed` 순간 바뀐 메시지로 나는지 본다. minNodes 에 막힌 빈 노드에서 `ScaleDownBlocked` 가 5분마다 다시 나는지 본다.
+- **수정 전 실기 관찰 (2026-12-21, 0.8.5)**: M5.17 의 "관찰되지 않은 것" 이 수정 전 동작의 실기 증거다. 기본 한도(30분)에서 `PowerOnTimeout` Event 가 API 서버에 나타나지 않았고 `PowerOnFailed` 는 122번 가운데 30번만 닿았다.
+- [x] **검증** — 2026-12-23, 0.8.6. M5.17 과 같은 방법(agent 가 400 으로 거절하는 시험 Machine, maxNodes=1, 기본 한도 30분)으로 다시 돌렸다. 켜기는 122번 실패했고 `PowerOnFailed` 는 처음과 5분마다 모두 6번 났다. 한도에서 `Failed` 가 된 그 초에 `PowerOnTimeout` 이 한 번 났다(0.8.5 는 0번). 먼저 막힌 파드의 `ScaleUpBlocked` 는 5분마다 6번 났고, `Failed` 30초 뒤의 다음 re-check 에서 바뀐 메시지로 났다. 자리는 `Failed` 10분 뒤에 풀려 같은 풀의 다른 Machine 이 깨어났다. reconcile 오류와 컨트롤러 재시작은 0 이었다.
+- [ ] **검증 (남음)** — minNodes 에 막힌 빈 노드에서 `ScaleDownBlocked` 가 5분마다 다시 나는지 본다.
 
 ---
 
@@ -419,7 +421,7 @@
 - [ ] 배치 스케줄링 + bin-packing (여러 pending 파드 → 최소 노드 집합)
 - [ ] `WhenUnderutilized` consolidation (Karpenter 스타일)
 - [ ] **IPMI provider** (full bidirectional: PowerOn / PowerOff / PowerStatus)
-  - [ ] BMC provider 를 넣기 전에 Booting 중 `PowerOn` 재전송을 마지막 전송 시각 기준으로 제한한다. 지금은 reconcile 마다 보내 wake 한 번에 4~5번 나가고, 호출이 초 단위인 BMC 에서는 worker 하나가 막혀 다른 Machine 의 reconcile 이 늦어진다. 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정). 전송 시각을 `status` 에만 적으면 부족하다: 두 번째 reconcile 이 첫 번째 직후에 시작하면 캐시에 그 값이 아직 없다.
+  - [ ] BMC provider 를 넣기 전에 Booting 중 `PowerOn` 재전송을 마지막 전송 시각 기준으로 제한한다. 지금은 reconcile 마다 보내 wake 한 번에 4~6번 나가고, 호출이 초 단위인 BMC 에서는 worker 하나가 막혀 다른 Machine 의 reconcile 이 늦어진다. 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정). 전송 시각을 `status` 에만 적으면 부족하다: 두 번째 reconcile 이 첫 번째 직후에 시작하면 캐시에 그 값이 아직 없다.
 - [ ] Prometheus / Grafana 샘플 대시보드
 - [ ] CRD validation webhook (capacity 음수, 충돌 selector, 잘못된 provider config 등)
 - [ ] 부트 실패 retry / backoff 정책
