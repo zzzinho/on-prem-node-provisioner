@@ -140,6 +140,12 @@ type replay struct {
 		SetTime(time.Time)
 	}
 	queue []*replayItem
+	// errs collects the errors Reconcile returned; the controller logs them and
+	// retries, which is all replay does with them too.
+	errs []error
+	// after, when set, runs after each reconcile has been scheduled again, so the
+	// events that reconcile caused reach the queue the way a watch delivers them.
+	after func()
 }
 
 type replayItem struct {
@@ -184,15 +190,21 @@ func (p *replay) runUntil(end time.Time) {
 		}
 		res, err := next.r.Reconcile(context.Background(), next.req)
 		now := p.clock.Now()
-		if err != nil || (res.Requeue && res.RequeueAfter == 0) {
-			next.due = now.Add(next.backoff.When(next.req))
-			continue
+		if err != nil {
+			p.errs = append(p.errs, fmt.Errorf("%T %s: %w", next.r, next.req.Name, err))
 		}
-		next.backoff.Forget(next.req)
-		if res.RequeueAfter > 0 {
+		switch {
+		case err != nil || (res.Requeue && res.RequeueAfter == 0):
+			next.due = now.Add(next.backoff.When(next.req))
+		case res.RequeueAfter > 0:
+			next.backoff.Forget(next.req)
 			next.due = now.Add(res.RequeueAfter)
-		} else {
+		default:
+			next.backoff.Forget(next.req)
 			next.on = false
+		}
+		if p.after != nil {
+			p.after()
 		}
 	}
 	p.t.Fatal("replay did not settle")
