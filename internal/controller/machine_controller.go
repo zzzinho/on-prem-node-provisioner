@@ -566,7 +566,7 @@ func (r *MachineReconciler) failBoot(ctx context.Context, m *v1alpha1.Machine, r
 // ponytail: this does not rate-limit. It only checks that bootPollInterval has
 // passed since BootStartTime, so every Booting reconcile after that sends a
 // command, including Node-event reconciles (the Node watch has no predicate).
-// On real wakes the commands were 4-5 per wake, as close as 27-50ms when the
+// On real wakes the commands were 4-6 per wake, as close as 21-50ms when the
 // kubelet registers the Node. WoL ignores the extras; a BMC provider must not
 // get them (see ROADMAP Phase 2). The fix is a named predicate keyed on the last
 // send time. Writing it to status alone is not enough: a second reconcile can
