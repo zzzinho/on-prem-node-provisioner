@@ -1035,7 +1035,8 @@ func TestReconcileDrainingConfirmsEmptyWithAPI(t *testing.T) {
 
 // TestReconcileDrainingTimesOutUncordonsAndReturnsToReady: a drain that runs out
 // of time stops without evicting anything more: ONP's cordon is lifted and the
-// Machine is Ready again, with the timeout on its DrainSucceeded condition.
+// Machine is Ready again, with the timeout on its DrainSucceeded condition, dated
+// now even when the drain before timed out too.
 func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	t.Parallel()
 
@@ -1048,6 +1049,8 @@ func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	// past the pool's 60s timeout.
 	start := metav1.NewTime(f.clock.Now())
 	m.Status.DrainStartTime = &start
+	yesterday := metav1.NewTime(time.Now().Add(-24 * time.Hour))
+	m.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDrainSucceeded, Status: metav1.ConditionFalse, Reason: reasonDrainTimeout, LastTransitionTime: yesterday}}
 	if err := f.cl.Status().Update(context.Background(), m); err != nil {
 		t.Fatalf("seed DrainStartTime: %v", err)
 	}
@@ -1066,8 +1069,8 @@ func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 		t.Errorf("state = %q, want %q", got.Status.State, v1alpha1.MachineStateReady)
 	}
 	cond := condition(got, v1alpha1.ConditionDrainSucceeded)
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "DrainTimeout" {
-		t.Errorf("DrainSucceeded condition = %+v, want False/DrainTimeout", cond)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "DrainTimeout" || time.Since(cond.LastTransitionTime.Time) > time.Hour {
+		t.Errorf("DrainSucceeded condition = %+v, want False/DrainTimeout dated now", cond)
 	}
 	var node corev1.Node
 	if err := f.cl.Get(context.Background(), types.NamespacedName{Name: "node-a"}, &node); err != nil {

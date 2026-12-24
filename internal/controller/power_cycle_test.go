@@ -44,11 +44,13 @@ const (
 // operator can see (the Machine's states) and what the controller asked of the
 // API server (calls), which the chart's ClusterRole must allow.
 type cycle struct {
-	requestLog
+	t        *testing.T
 	clock    interface{ Now() time.Time }
+	raw      client.WithWatch // the API server; writes made here are not ONP's
 	provider *fakeProvider
 	replay   *replay
 	events   *record.FakeRecorder
+	calls    map[apiCall]bool
 
 	watches []watch.Interface
 	routes  map[string][]cycleRoute
@@ -100,10 +102,9 @@ func newCycle(t *testing.T, volume bool, work func(context.Context, client.Clien
 	f.clock.SetTime(time.Now().Truncate(time.Second))
 	p, _ := f.machines.Registry.Get("wol")
 	c := &cycle{
-		requestLog: requestLog{t: t, raw: f.cl.(client.WithWatch), calls: map[apiCall]bool{}},
-		clock:      f.clock, provider: p.(*fakeProvider),
+		t: t, clock: f.clock, raw: f.cl.(client.WithWatch), provider: p.(*fakeProvider),
 		replay: &replay{t: t, clock: f.clock}, events: record.NewFakeRecorder(4096),
-		seen: map[string]client.Object{}, work: work,
+		calls: map[apiCall]bool{}, seen: map[string]client.Object{}, work: work,
 	}
 	c.replay.after = c.pump
 
@@ -307,32 +308,10 @@ type apiCall struct{ group, resource, verb string }
 
 func (a apiCall) String() string { return a.verb + " " + a.resource }
 
-// requestLog notes the requests the controller makes of an API server.
-type requestLog struct {
-	t     *testing.T
-	raw   client.WithWatch // the API server; writes made here are not ONP's
-	calls map[apiCall]bool
-}
-
-// ungranted names, in sorted order, the requests noted so far that the chart's
-// ClusterRole does not grant.
-func (c *requestLog) ungranted() []string {
-	c.t.Helper()
-	rules := chartRules(c.t)
-	var missing []string
-	for call := range c.calls {
-		if !allows(rules, call) {
-			missing = append(missing, call.String())
-		}
-	}
-	sort.Strings(missing)
-	return missing
-}
-
 // recording returns a client that notes, as the verbs RBAC needs, every request
 // made through it. get and list name the verbs a Get and a List need: an informer
 // cache lists and watches, an uncached read gets or lists.
-func (c *requestLog) recording(get, list []string) client.WithWatch {
+func (c *cycle) recording(get, list []string) client.WithWatch {
 	rec := func(o runtime.Object, sub string, verbs ...string) {
 		gvk, err := apiutil.GVKForObject(o, c.raw.Scheme())
 		if err != nil {
@@ -504,7 +483,15 @@ func TestPowerCycle(t *testing.T) {
 					t.Errorf("the cycle never made the request %v", call)
 				}
 			}
-			if missing := c.ungranted(); len(missing) > 0 {
+			rules := chartRules(t)
+			var missing []string
+			for call := range c.calls {
+				if !allows(rules, call) {
+					missing = append(missing, call.String())
+				}
+			}
+			sort.Strings(missing)
+			if len(missing) > 0 {
 				t.Errorf("the controller made requests the chart's ClusterRole does not grant:\n  %s", strings.Join(missing, "\n  "))
 			}
 		})

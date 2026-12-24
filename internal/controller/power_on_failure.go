@@ -45,9 +45,8 @@ func recordPowerOnFailure(m *v1alpha1.Machine, err error, now time.Time) {
 	})
 }
 
-// closePowerOnFailure drops a failed power-on from m's status, an open run or one
-// its retry timeout ended, and reports whether it changed m's status. Left behind,
-// it would make the next wake read as failing already (isWaking).
+// closePowerOnFailure drops a failed power-on from m's status, be it an open run or
+// one its retry timeout ended, and reports whether it changed m's status.
 func closePowerOnFailure(m *v1alpha1.Machine) bool {
 	if !meta.IsStatusConditionFalse(m.Status.Conditions, v1alpha1.ConditionPowerOnSucceeded) {
 		return false
