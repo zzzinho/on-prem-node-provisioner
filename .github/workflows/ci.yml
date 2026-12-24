@@ -37,6 +37,11 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+      # Its own module (test/crdvalidation/go.mod), so the API server libraries it
+      # imports stay out of the controller's go.mod and ./... above skips it.
+      - name: CRD schema validation
+        run: cd test/crdvalidation && go test -race ./...
+
       - name: Generated manifests are up to date
         run: |
           make manifests

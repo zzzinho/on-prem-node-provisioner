@@ -70,8 +70,16 @@ spec:
                 description: |-
                   Capacity is the node's resource capacity used for fit checks while the
                   node is powered off. It is the source of truth precisely because the
-                  kubelet-reported Node.Status.Capacity is stale or empty when off.
+                  kubelet-reported Node.Status.Capacity is stale or empty when off. A quantity
+                  must not be negative. At most 64 resources may be listed: the negativity
+                  rule loops over them, and the API server rejects a CRD whose looping rule
+                  has no bound on its cost. A node declares a handful (cpu, memory, pods,
+                  hugepages, a few devices), so 64 leaves room.
+                maxProperties: 64
                 type: object
+                x-kubernetes-validations:
+                - message: a capacity quantity must not be negative
+                  rule: 'self.all(k, type(self[k]) == int ? self[k] >= 0 : !self[k].startsWith(''-''))'
               labels:
                 additionalProperties:
                   type: string
@@ -86,7 +94,9 @@ spec:
                   without a schema change. It is immutable: every state the
                   controller and the shutdown-agent act on (a drain, a power-off) is tied to
                   this node, so retargeting a Machine mid-lifecycle would power off a node that
-                  was never drained. Point a Machine at another node by recreating it.
+                  was never drained. Point a Machine at another node by recreating it. It must
+                  not be empty: every reconcile reads the backing Node by this name.
+                minLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: nodeName is immutable
@@ -107,14 +117,18 @@ spec:
                     properties:
                       broadcastAddress:
                         description: |-
-                          BroadcastAddress is the L2 broadcast destination for the magic packet.
-                          When empty the controller falls back to 255.255.255.255.
+                          BroadcastAddress is the L2 broadcast destination for the magic packet: an
+                          IPv4 address such as "192.168.1.255", optionally with a UDP port
+                          ("192.168.1.255:7", 1-65535; the default port is 9). When empty the agent falls back
+                          to 255.255.255.255. IPv6 and host names are not accepted.
+                        pattern: ^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)?$
                         type: string
                       macAddress:
                         description: |-
                           MacAddress is the target NIC's MAC, e.g. "aa:bb:cc:dd:ee:ff" — six octets,
-                          ':' or '-' separated, the only form a magic packet can carry.
-                        pattern: ^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$
+                          all separated by ':' or all by '-'. A mix of the two is rejected, as the
+                          agent's parser does.
+                        pattern: ^(([0-9A-Fa-f]{2}:){5}|([0-9A-Fa-f]{2}-){5})[0-9A-Fa-f]{2}$
                         type: string
                     required:
                     - macAddress
@@ -122,6 +136,9 @@ spec:
                 required:
                 - provider
                 type: object
+                x-kubernetes-validations:
+                - message: power.wol is required when provider is wol
+                  rule: self.provider != 'wol' || has(self.wol)
               shutdown:
                 description: Shutdown selects how this node is powered off. The only
                   provider is agent.

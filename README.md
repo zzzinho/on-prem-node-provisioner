@@ -178,7 +178,7 @@ spec:
     provider: wol
     wol:
       macAddress: "aa:bb:cc:dd:ee:ff"
-      # broadcastAddress: 192.168.1.255  # 생략 시 255.255.255.255
+      # broadcastAddress: 192.168.1.255  # IPv4 주소(포트는 :7 처럼). 생략 시 255.255.255.255
 ```
 
 ```bash
@@ -186,7 +186,7 @@ kubectl apply -f nodepool-and-machine.yaml
 kubectl get nodepools,machines
 ```
 
-`Machine` 과 `NodePool` 은 cluster-scoped 리소스입니다. 주석이 달린 예시는 [`config/samples/`](config/samples/) 에 있습니다.
+`Machine` 과 `NodePool` 은 cluster-scoped 리소스입니다. 잘못 적은 값(형식이 틀린 MAC·duration, `minNodes` > `maxNodes` 등)은 `kubectl apply` 때 거부됩니다. 규칙은 아래 설정 표와 `kubectl explain nodepool.spec` 에 있습니다. 주석이 달린 예시는 [`config/samples/`](config/samples/) 에 있습니다.
 
 ### 5. 동작 확인
 
@@ -215,18 +215,28 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과�
 
 | 설정 | 위치 | 동작 |
 |---|---|---|
-| `minNodes` | NodePool | 풀의 켜진 노드가 이 아래로 내려가는 scale-down 을 거절합니다. Node 가 NotReady 인 Machine 은 켜진 노드로 세지 않습니다. 기본 0. |
-| `maxNodes` | NodePool | 이 위로 올라가는 scale-up 을 거절합니다. 생략하면 상한 없음. |
+| `minNodes` | NodePool | 풀의 켜진 노드가 이 아래로 내려가는 scale-down 을 거절합니다. Node 가 NotReady 인 Machine 은 켜진 노드로 세지 않습니다. 기본 0. `maxNodes` 보다 크면 거부합니다. |
+| `maxNodes` | NodePool | 이 위로 올라가는 scale-up 을 거절합니다. 생략하면 상한 없음. `minNodes` 이상이어야 합니다. |
 | `disruption.consolidationPolicy` | NodePool | `WhenEmpty` 만 지원합니다. |
-| `disruption.consolidateAfter` | NodePool | 노드가 이만큼 계속 비어 있어야 끕니다. **`consolidationPolicy` 와 함께 설정하지 않으면 자동 scale-down 을 하지 않습니다.** 타이머는 Node 가 Ready 이고 Machine 이 Ready 가 된 지 2분이 지난 뒤에 시작합니다(깨운 이유가 된 파드가 붙을 시간). |
+| `disruption.consolidateAfter` | NodePool | 노드가 이만큼 계속 비어 있어야 끕니다. **`consolidationPolicy` 와 함께 설정하지 않으면 자동 scale-down 을 하지 않습니다.** 타이머는 Node 가 Ready 이고 Machine 이 Ready 가 된 지 2분이 지난 뒤에 시작합니다(깨운 이유가 된 파드가 붙을 시간). Go duration 형식(`90s`, `1h30m`, `1.5h`, `0`)만 받습니다. `5 minutes`·`1d`·음수는 거부합니다. |
 | `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 하는 노드 수. 기본 1. |
-| `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | 풀의 wake / power-off 결정 사이 최소 간격. |
-| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고 uncordon 한 뒤 `Failed`. 기본 300. **10초 이상을 권장합니다**: drain 은 cordon 뒤 10초를 기다린 다음 파드를 내리므로, 그보다 짧으면 빈 노드도 `Failed` 가 됩니다. |
+| `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | 풀의 wake / power-off 결정 사이 최소 간격. `consolidateAfter` 와 같은 duration 형식입니다. |
+| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고 uncordon 한 뒤 `Failed`. 기본 300. **20 이상만 받습니다**: drain 은 cordon 뒤 10초를 기다린 다음 10초마다 확인하므로, 그보다 짧으면 빈 노드도 `Failed` 가 될 수 있습니다. 실제 evict 가 있으니 그보다 넉넉히 주세요. |
 | `drain.force` | NodePool | `true` 면 `onp.io/do-not-disrupt` 파드도 evict 합니다. PDB 는 그래도 존중합니다. 기본 `false`. |
 | `nodeRetention` | NodePool | `Delete` 면 ONP 가 끈 노드의 Node 객체를 지우고, 다음 부팅에 kubelet 이 다시 등록합니다. 외부 요인으로 꺼진 노드, `Failed`, 운영자가 cordon·do-not-disrupt·always-on 을 표시한 Node 는 지우지 않습니다. 손으로 단 Node 라벨은 함께 사라지니 `template.labels`·`Machine.spec.labels` 에 적어 두세요. 기본 `Retain`. |
-| `template.labels` / `template.taints` | NodePool | 깨운 Node 가 Ready 가 될 때 적용합니다. `Machine.spec.labels` 가 같은 키를 덮어씁니다. `onp.io/always-on` 은 적용하지 않습니다. |
+| `template.labels` / `template.taints` | NodePool | 깨운 Node 가 Ready 가 될 때 적용합니다. `Machine.spec.labels` 가 같은 키를 덮어씁니다. `onp.io/always-on` 은 적용하지 않습니다. taint 는 key 가 비지 않아야 하고 effect 는 `NoSchedule`·`PreferNoSchedule`·`NoExecute` 중 하나여야 합니다. |
 | `onp.io/always-on=true` | Node 라벨 | 그 노드는 scale-down 대상에서 빠지고, 컨트롤러·wol-agent 가 배치됩니다. |
 | `onp.io/do-not-disrupt=true` | Node / Pod 어노테이션 | Node 에 달면 자동 scale-down 에서 빠집니다. Pod 에 달면 그 노드는 비지 않은 것으로 보고, 수동 drain 도 (`force` 가 아니면) 그 파드를 내리지 않습니다. |
+
+### Machine 입력 검증
+
+| 필드 | 규칙 |
+|---|---|
+| `nodeName` | 비어 있지 않아야 합니다. |
+| `power.wol` | `power.provider` 가 `wol` 이면 필수입니다. |
+| `power.wol.macAddress` | 6옥텟이고 구분자는 `:` 이나 `-` 하나로 통일합니다(`aa:bb-cc:…` 처럼 섞으면 거부). |
+| `power.wol.broadcastAddress` | 생략하거나 IPv4 주소(`192.168.1.255`, 포트는 `192.168.1.255:7`). IPv6·호스트 이름은 거부합니다. |
+| `capacity` | 음수 수량(`cpu: -1`, `memory: "-1Gi"`)을 거부합니다. 항목은 64개까지입니다. |
 
 ### 컨트롤러 동작 (Helm values)
 
@@ -260,6 +270,19 @@ kubectl apply -f charts/onp/crds/
 Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초 install 때만 설치). 새 버전이 CRD 를 바꿨다면 업그레이드 뒤 직접 적용하세요. 적용하지 않으면 컨트롤러가 `unknown field` 를 기록하고 상태 머신 일부가 동작하지 않을 수 있습니다.
 
 Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용하지 않습니다. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 Argo CD 가 CRD 를 prune 하지 않습니다(CRD 가 지워지면 Machine·NodePool 도 모두 지워집니다).
+
+#### 입력 검증이 들어간 버전으로 올릴 때
+
+이 검증이 들어간 버전부터 CRD 스키마가 위 설정 표와 "Machine 입력 검증" 표의 값을 `kubectl apply` 때 거부합니다. 이미 저장된 객체는 새 CRD 를 적용해도 바뀌거나 지워지지 않습니다. 다만 규칙을 어기는 객체를 갱신할 때 API 서버가 어떻게 검증하는지는 Kubernetes 버전에 따라 다릅니다(컨트롤러는 Machine 의 어노테이션과 두 리소스의 status 를 갱신합니다).
+
+- **1.30 이상**: 갱신하면서 값이 그대로인 부분의 검증 오류는 경고로 낮춥니다(CRD validation ratcheting). status 갱신, 어노테이션만 바꾸는 갱신, 어긴 필드가 아닌 다른 필드를 고치는 갱신은 통과합니다. 다만 CEL 규칙(`minNodes`/`maxNodes`, `power.wol`, `capacity`, `template.taints`)은 규칙이 붙은 부분(차례로 `spec`, `spec.power`, `spec.capacity`, 그 taint 항목)이 바뀌면 다시 검사하므로, 그 부분을 고치면서 여전히 어기면 거부됩니다.
+- **1.29 이하**: ratcheting 이 기본으로 꺼져 있습니다(1.28·1.29 에서는 alpha). 규칙을 어기는 객체는 어노테이션 갱신 같은 본문 갱신이 거부되고, status 갱신도 CEL 규칙(위 네 가지)을 어기면 거부됩니다. 컨트롤러의 갱신이 거부되면 상태 머신이 멈추므로, 새 CRD 를 적용하기 전에 아래로 찾아 고치세요.
+
+```bash
+./scripts/check-existing-objects.sh   # kubectl 과 jq 가 필요하고, 읽기만 합니다
+```
+
+규칙을 어기는 NodePool·Machine 을 한 줄씩 보여 주고, 있으면 1 로 끝납니다. 스크립트와 CRD 의 판정이 같은지 CI 가 검사합니다. 참고로 `5 minutes` 처럼 Go 가 읽지 못하는 duration 이 저장된 NodePool 은 이 검증과 무관하게 컨트롤러가 NodePool 목록 전체를 읽지 못하게 만들므로, 이미 있다면 먼저 고쳐야 합니다.
 
 ## 관측성
 
