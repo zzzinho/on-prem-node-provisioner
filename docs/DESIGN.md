@@ -233,6 +233,8 @@ status:
 
 `nodeRetention: Delete` 인 풀에서는 꺼진 노드의 Node 객체가 없다(0.8.0). 이때는 지우기 직전에 남긴 `Machine.status.lastNode` 스냅샷(라벨, 수명주기 taint 를 뺀 taint, allocatable, DaemonSet 요청량)이 Node 자리에 들어가 위 규칙을 그대로 탄다 — 별도 경로를 두지 않아 template·Machine 라벨이 이기고 확장 자원에 상한이 없는 규칙이 같다. 실제 Node 가 있으면 항상 실제 Node 가 이긴다. 스냅샷은 fit 에만 쓰고 Node 에 되돌려 쓰지 않는다: kubelet·NFD·gpu-operator 가 다시 쓰는 라벨을 ONP 가 쓰면 소유가 꼬이고, 운영자가 손으로 단 라벨은 재등록 뒤 돌아오지 않거나(다른 주체가 다른 값으로 덮어쓰기도 한다) 하므로, 운영자 소유 라벨은 `Machine.spec.labels`·pool template 에 선언해 ONP 가 Ready 때 붙이게 한다.
 
+**검증은 CRD 스키마로 하고 admission webhook 은 쓰지 않는다.** 잘못 적은 값이 `kubectl apply` 를 통과하면 켜기 실패나 컨트롤러 오류로 한참 뒤에 드러난다(예: `5 minutes` 는 `NodePool` 목록 전체의 디코딩을 깨뜨린다). 그래서 형식이 틀린 duration·MAC·broadcast 주소, 음수 capacity, `minNodes` > `maxNodes`, 빈 `nodeName`, `wol` 블록 없는 `wol` provider 를 스키마(`Pattern`·`Minimum`·CEL `XValidation`)로 거부한다. webhook 은 인증서와 배포물(서버, `ValidatingWebhookConfiguration`, 그 서버가 죽으면 모든 적용이 막히는 장애 지점)이 늘어 이 규모에 맞지 않고, 스키마 규칙은 API 서버가 직접 평가해 추가 장애 지점이 없다. 대가는 두 객체를 함께 봐야 하는 검증을 못 한다는 것이다. 한 Machine 이 두 풀에 걸치는 `PoolConflict` 는 계속 컨트롤러가 Event 로 알린다. 이미 저장된 객체가 새 규칙을 어길 때의 동작(Kubernetes 1.30 이상은 값이 그대로면 통과시키고, 1.29 이하는 갱신을 거부한다)은 README 업그레이드 절에 있다. v1.0 뒤에는 검증을 조이는 것이 호환성을 깨는 변경이라 그 전에 넣었다.
+
 **`Machine.name = Node.name`.** 두 이름을 분리하면 노드 교체(같은 자리의 다른 하드웨어)를 깔끔하게 표현할 수 있다는 장점이 있다. 하지만 Phase 1에서는 두 이름의 일대일 매핑이 디버깅 단순함을 훨씬 크게 사 준다 — `kubectl get machine node-a01` 과 `kubectl get node node-a01` 이 같은 노드를 가리킨다. 노드 교체는 Machine 객체를 삭제·재생성하는 흐름으로 처리하고, 분리 가능성은 Phase 2 이상에서 다시 본다.
 
 **`machineSelector` (label) vs `ownerReference`.** ownerReference는 풀과 머신의 강결합을 표현하기 좋지만, ONP의 운영 모델은 "운영자가 Machine을 먼저 등록하고, 나중에 NodePool이 라벨로 묶는다"이다. ownerRef는 등록 순서에 종속되고, Machine을 풀에서 잠시 빼거나 옮기는 일이 라벨 한 줄 수정이 아니라 객체 수정이 된다. Kubernetes 관례(예: `Service` → `Pod` 라벨 셀렉터)와도 결을 같이 한다. **반대 트레이드오프**: 한 Machine이 두 NodePool에 동시에 매칭될 수 있다 — 이 경우 컨트롤러는 충돌을 감지해 `PoolConflict` Event로 알리고, 어느 한 풀을 고르지 않는다. 자동 scale-up·scale-down 후보에서 빠지고, 수동 drain은 매칭된 풀들의 가장 보수적인 정책(force 없음, 가장 짧은 timeout)을 쓰며, Ready 때는 풀 template 없이 Machine 자체 라벨만 Node에 붙는다.
@@ -431,7 +433,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 - **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절. 하한은 Node 까지 Ready 인 `Ready` Machine 만 세고, 캐시를 거치지 않고 API 에서 읽는다(0.8.2) — Node 가 NotReady 인 멤버는 노드 손실 경로로 곧 `Off` 가 될 노드다.
 - **`maxConcurrent`**: 풀당 동시에 Draining 상태인 노드 수 제한 (기본 1).
 - **`onp.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 으로 `Failed` 가 된다.
-- **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 10초 이상을 권장한다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하므로, 그보다 짧으면 빈 노드도 대기 중에 timeout 으로 `Failed` 가 된다.
+- **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 11 이상만 받는다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하므로, 10 이하이면 빈 노드도 대기 중에 timeout 으로 `Failed` 가 된다. 11 은 아슬아슬하니 실제 evict 가 있으면 넉넉히 준다.
 - **`drain.force`**: 기본 `false`. timeout 시 멈춤. `true` 는 NodePool 단위 명시적 opt-in.
 
 기본값은 모두 **보수적인 쪽**. "조용히 데이터를 잃는 기본값은 없다"가 일관된 원칙.
