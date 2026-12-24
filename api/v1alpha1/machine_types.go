@@ -54,7 +54,7 @@ type MachineSpec struct {
 //
 // Each provider contributes one XValidation line requiring its block, so a new
 // provider adds a line here and leaves the existing ones alone.
-// +kubebuilder:validation:XValidation:rule="self.provider != 'wol' || has(self.wol)",message="power.wol is required when provider is wol",fieldPath=".wol"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'wol' || has(self.wol)",message="power.wol is required when provider is wol"
 type PowerSpec struct {
 	// Provider names the power-on mechanism. Only wol is supported.
 	// +kubebuilder:validation:Required

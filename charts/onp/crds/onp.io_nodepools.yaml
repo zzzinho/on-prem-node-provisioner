@@ -129,12 +129,12 @@ spec:
                   timeoutSeconds:
                     description: |-
                       TimeoutSeconds bounds how long a drain may run before it stops. A nil
-                      pointer means the controller default (300s). It must be at least 11: a drain
+                      pointer means the controller default (300s). It must be at least 20: a drain
                       waits 10 seconds after the cordon for the scheduler to see it before it
-                      judges the node empty, so a timeout of 10 or less fails even an empty node.
-                      Leave more room than that for real evictions.
+                      judges the node empty, and then checks every 10 seconds, so a shorter
+                      timeout can fail even an empty node. Leave more room for real evictions.
                     format: int32
-                    minimum: 11
+                    minimum: 20
                     type: integer
                 type: object
               machineSelector:
@@ -265,11 +265,9 @@ spec:
                       - key
                       type: object
                       x-kubernetes-validations:
-                      - fieldPath: .key
-                        message: a taint key must not be empty
+                      - message: a taint key must not be empty
                         rule: self.key != ''
-                      - fieldPath: .effect
-                        message: a taint effect must be NoSchedule, PreferNoSchedule
+                      - message: a taint effect must be NoSchedule, PreferNoSchedule
                           or NoExecute
                         rule: self.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute']
                     type: array
@@ -278,8 +276,7 @@ spec:
             - machineSelector
             type: object
             x-kubernetes-validations:
-            - fieldPath: .maxNodes
-              message: minNodes must not exceed maxNodes
+            - message: minNodes must not exceed maxNodes
               rule: '!has(self.maxNodes) || self.minNodes <= self.maxNodes'
           status:
             description: |-

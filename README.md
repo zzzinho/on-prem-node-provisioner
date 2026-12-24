@@ -221,7 +221,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과�
 | `disruption.consolidateAfter` | NodePool | 노드가 이만큼 계속 비어 있어야 끕니다. **`consolidationPolicy` 와 함께 설정하지 않으면 자동 scale-down 을 하지 않습니다.** 타이머는 Node 가 Ready 이고 Machine 이 Ready 가 된 지 2분이 지난 뒤에 시작합니다(깨운 이유가 된 파드가 붙을 시간). Go duration 형식(`90s`, `1h30m`, `1.5h`, `0`)만 받습니다. `5 minutes`·`1d`·음수는 거부합니다. |
 | `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 하는 노드 수. 기본 1. |
 | `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | 풀의 wake / power-off 결정 사이 최소 간격. `consolidateAfter` 와 같은 duration 형식입니다. |
-| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고 uncordon 한 뒤 `Failed`. 기본 300. **11 이상만 받습니다**: drain 은 cordon 뒤 10초를 기다린 다음 파드를 내리므로, 10 이하이면 빈 노드도 `Failed` 가 됩니다. 실제 evict 가 있으니 그보다 넉넉히 주세요. |
+| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고 uncordon 한 뒤 `Failed`. 기본 300. **20 이상만 받습니다**: drain 은 cordon 뒤 10초를 기다린 다음 10초마다 확인하므로, 그보다 짧으면 빈 노드도 `Failed` 가 될 수 있습니다. 실제 evict 가 있으니 그보다 넉넉히 주세요. |
 | `drain.force` | NodePool | `true` 면 `onp.io/do-not-disrupt` 파드도 evict 합니다. PDB 는 그래도 존중합니다. 기본 `false`. |
 | `nodeRetention` | NodePool | `Delete` 면 ONP 가 끈 노드의 Node 객체를 지우고, 다음 부팅에 kubelet 이 다시 등록합니다. 외부 요인으로 꺼진 노드, `Failed`, 운영자가 cordon·do-not-disrupt·always-on 을 표시한 Node 는 지우지 않습니다. 손으로 단 Node 라벨은 함께 사라지니 `template.labels`·`Machine.spec.labels` 에 적어 두세요. 기본 `Retain`. |
 | `template.labels` / `template.taints` | NodePool | 깨운 Node 가 Ready 가 될 때 적용합니다. `Machine.spec.labels` 가 같은 키를 덮어씁니다. `onp.io/always-on` 은 적용하지 않습니다. taint 는 key 가 비지 않아야 하고 effect 는 `NoSchedule`·`PreferNoSchedule`·`NoExecute` 중 하나여야 합니다. |

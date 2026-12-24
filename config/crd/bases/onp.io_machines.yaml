@@ -137,8 +137,7 @@ spec:
                 - provider
                 type: object
                 x-kubernetes-validations:
-                - fieldPath: .wol
-                  message: power.wol is required when provider is wol
+                - message: power.wol is required when provider is wol
                   rule: self.provider != 'wol' || has(self.wol)
               shutdown:
                 description: Shutdown selects how this node is powered off. The only

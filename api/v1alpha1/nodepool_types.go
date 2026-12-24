@@ -7,7 +7,7 @@ import (
 
 // NodePoolSpec is the desired state of a NodePool: the policy that groups a set
 // of Machines (by label) and bounds how ONP scales them.
-// +kubebuilder:validation:XValidation:rule="!has(self.maxNodes) || self.minNodes <= self.maxNodes",message="minNodes must not exceed maxNodes",fieldPath=".maxNodes"
+// +kubebuilder:validation:XValidation:rule="!has(self.maxNodes) || self.minNodes <= self.maxNodes",message="minNodes must not exceed maxNodes"
 type NodePoolSpec struct {
 	// MinNodes is the floor of nodes ONP keeps powered on for this pool:
 	// automatic scale-down never powers off a member that would take the pool
@@ -85,8 +85,8 @@ type NodePoolTemplate struct {
 
 	// Taints are applied to the backing Node. Each needs a key and one of the
 	// three effects Kubernetes accepts; the Node update is refused otherwise.
-	// +kubebuilder:validation:items:XValidation:rule="self.key != ''",message="a taint key must not be empty",fieldPath=".key"
-	// +kubebuilder:validation:items:XValidation:rule="self.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute']",message="a taint effect must be NoSchedule, PreferNoSchedule or NoExecute",fieldPath=".effect"
+	// +kubebuilder:validation:items:XValidation:rule="self.key != ''",message="a taint key must not be empty"
+	// +kubebuilder:validation:items:XValidation:rule="self.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute']",message="a taint effect must be NoSchedule, PreferNoSchedule or NoExecute"
 	// +optional
 	Taints []corev1.Taint `json:"taints,omitempty"`
 }
@@ -148,11 +148,11 @@ type CooldownSpec struct {
 // DrainSpec configures how a node is drained before power-off.
 type DrainSpec struct {
 	// TimeoutSeconds bounds how long a drain may run before it stops. A nil
-	// pointer means the controller default (300s). It must be at least 11: a drain
+	// pointer means the controller default (300s). It must be at least 20: a drain
 	// waits 10 seconds after the cordon for the scheduler to see it before it
-	// judges the node empty, so a timeout of 10 or less fails even an empty node.
-	// Leave more room than that for real evictions.
-	// +kubebuilder:validation:Minimum=11
+	// judges the node empty, and then checks every 10 seconds, so a shorter
+	// timeout can fail even an empty node. Leave more room for real evictions.
+	// +kubebuilder:validation:Minimum=20
 	// +optional
 	TimeoutSeconds *int32 `json:"timeoutSeconds,omitempty"`
 

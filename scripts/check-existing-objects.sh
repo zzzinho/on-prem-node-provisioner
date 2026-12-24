@@ -16,7 +16,7 @@ pools=$(kubectl get nodepools -o json | jq -r --arg dur "$DURATION" '
         | map(select(. != null and (test($dur) | not))) | select(length > 0)
         | "duration 이 Go 형식이 아니거나 음수: \(join(", "))"),
       (select(($s.minNodes // 0) > ($s.maxNodes // 9007199254740991)) | "minNodes 가 maxNodes 보다 큼"),
-      (select(($s.drain.timeoutSeconds // 300) < 11) | "drain.timeoutSeconds 가 11 보다 작음"),
+      (select(($s.drain.timeoutSeconds // 300) < 20) | "drain.timeoutSeconds 가 20 보다 작음"),
       (($s.template.taints // [])[]
         | select(.key == "" or ((.effect as $e | ["NoSchedule", "PreferNoSchedule", "NoExecute"] | index($e)) == null))
         | "taint 의 key 가 비었거나 effect 가 잘못됨: key=\(.key) effect=\(.effect)")

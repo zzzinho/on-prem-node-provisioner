@@ -48,7 +48,7 @@ power: {provider: wol, wol: {macAddress: "aa:bb:cc:dd:ee:ff"}}`,
 		{name: "provider 가 wol 인데 wol 블록이 없으면 거부한다", spec: `
 nodeName: worker-1
 power: {provider: wol}`,
-			want: []string{"spec.power.wol"}},
+			want: []string{"spec.power"}},
 
 		{name: "MAC 의 구분자를 섞으면 거부한다", spec: `
 nodeName: worker-1
@@ -147,12 +147,12 @@ minNodes: 3`},
 		{name: "minNodes 가 maxNodes 보다 크면 거부한다", spec: poolBase + `
 minNodes: 3
 maxNodes: 2`,
-			want: []string{"spec.maxNodes"}},
+			want: []string{"spec"}},
 
-		{name: "drain timeout 이 cordon 대기 10초보다 길면 받는다", spec: poolBase + `
-drain: {timeoutSeconds: 11}`},
-		{name: "drain timeout 이 cordon 대기 10초 이하이면 거부한다", spec: poolBase + `
-drain: {timeoutSeconds: 10}`,
+		{name: "drain timeout 이 cordon 대기와 폴링 한 번을 합친 20초이면 받는다", spec: poolBase + `
+drain: {timeoutSeconds: 20}`},
+		{name: "drain timeout 이 20초보다 짧으면 거부한다", spec: poolBase + `
+drain: {timeoutSeconds: 19}`,
 			want: []string{"spec.drain.timeoutSeconds"}},
 
 		{name: "Kubernetes 가 받는 세 effect 의 taint 를 받는다", spec: poolBase + `
@@ -165,11 +165,11 @@ template:
 template:
   taints:
   - {key: "", effect: NoSchedule}`,
-			want: []string{"spec.template.taints[0].key"}},
+			want: []string{"spec.template.taints[0]"}},
 		{name: "taint 의 effect 가 세 값이 아니면 거부한다", spec: poolBase + `
 template:
   taints:
   - {key: gpu, effect: Never}`,
-			want: []string{"spec.template.taints[0].effect"}},
+			want: []string{"spec.template.taints[0]"}},
 	})
 }
