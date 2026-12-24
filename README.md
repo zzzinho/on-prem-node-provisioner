@@ -275,14 +275,14 @@ Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용
 
 이 검증이 들어간 버전부터 CRD 스키마가 위 설정 표와 "Machine 입력 검증" 표의 값을 `kubectl apply` 때 거부합니다. 이미 저장된 객체는 새 CRD 를 적용해도 바뀌거나 지워지지 않습니다. 다만 규칙을 어기는 객체를 갱신할 때 API 서버가 어떻게 검증하는지는 Kubernetes 버전에 따라 다릅니다(컨트롤러는 Machine 의 어노테이션과 두 리소스의 status 를 갱신합니다).
 
-- **1.30 이상**: 갱신하면서 값이 그대로인 부분의 검증 오류는 경고로 낮춥니다(CRD validation ratcheting). status 갱신, 어노테이션만 바꾸는 갱신, 어긴 필드가 아닌 다른 필드를 고치는 갱신은 통과합니다. 다만 CEL 규칙(`minNodes`/`maxNodes`, `power.wol`, `capacity`)은 규칙이 붙은 부분(`spec`, `spec.power`, `spec.capacity`)이 바뀌면 다시 검사하므로, 그 부분을 고치면서 여전히 어기면 거부됩니다.
-- **1.29 이하**: ratcheting 이 기본으로 꺼져 있습니다(1.28·1.29 에서는 alpha). 규칙을 어기는 객체는 어노테이션 갱신 같은 본문 갱신이 거부되고, status 갱신도 CEL 규칙(위 세 가지)을 어기면 거부됩니다. 컨트롤러의 갱신이 거부되면 상태 머신이 멈추므로, 새 CRD 를 적용하기 전에 아래로 찾아 고치세요.
+- **1.30 이상**: 갱신하면서 값이 그대로인 부분의 검증 오류는 경고로 낮춥니다(CRD validation ratcheting). status 갱신, 어노테이션만 바꾸는 갱신, 어긴 필드가 아닌 다른 필드를 고치는 갱신은 통과합니다. 다만 CEL 규칙(`minNodes`/`maxNodes`, `power.wol`, `capacity`, `template.taints`)은 규칙이 붙은 부분(차례로 `spec`, `spec.power`, `spec.capacity`, 그 taint 항목)이 바뀌면 다시 검사하므로, 그 부분을 고치면서 여전히 어기면 거부됩니다.
+- **1.29 이하**: ratcheting 이 기본으로 꺼져 있습니다(1.28·1.29 에서는 alpha). 규칙을 어기는 객체는 어노테이션 갱신 같은 본문 갱신이 거부되고, status 갱신도 CEL 규칙(위 네 가지)을 어기면 거부됩니다. 컨트롤러의 갱신이 거부되면 상태 머신이 멈추므로, 새 CRD 를 적용하기 전에 아래로 찾아 고치세요.
 
 ```bash
 ./scripts/check-existing-objects.sh   # kubectl 과 jq 가 필요하고, 읽기만 합니다
 ```
 
-규칙을 어기는 NodePool·Machine 을 한 줄씩 보여 주고, 있으면 1 로 끝납니다. 스크립트의 정규식은 CRD 의 `pattern` 과 같은지 CI 가 검사합니다. 참고로 `5 minutes` 처럼 Go 가 읽지 못하는 duration 이 저장된 NodePool 은 이 검증과 무관하게 컨트롤러가 NodePool 목록 전체를 읽지 못하게 만들므로, 이미 있다면 먼저 고쳐야 합니다.
+규칙을 어기는 NodePool·Machine 을 한 줄씩 보여 주고, 있으면 1 로 끝납니다. 스크립트와 CRD 의 판정이 같은지 CI 가 검사합니다. 참고로 `5 minutes` 처럼 Go 가 읽지 못하는 duration 이 저장된 NodePool 은 이 검증과 무관하게 컨트롤러가 NodePool 목록 전체를 읽지 못하게 만들므로, 이미 있다면 먼저 고쳐야 합니다.
 
 ## 관측성
 
