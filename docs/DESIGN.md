@@ -354,14 +354,14 @@ PowerProvider:
 
 ### 3.5 Future Work
 
-Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점에 별도 mini doc 으로 다룬다.
+Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점에 별도 mini doc 으로 다룬다. 1.0 에 넣는 것은 [`ROADMAP.md`](../ROADMAP.md) 의 "v1.0" 절이 정한다.
 
 **Phase 2 (운영성)**
 - **배치 스케줄링 + bin-packing**: 여러 pending 파드를 한꺼번에 보고 최소 노드 집합을 깨움.
 - **`WhenUnderutilized` consolidation**: 덜 차 있는 노드의 워크로드를 재배치하고 끔.
 - **IPMI provider**: full bidirectional 제어 (PowerOn / PowerOff / PowerStatus 전부).
 - **부트 실패 retry / backoff 정책**: 현재 Failed 단방향에서 재시도 가능 상태로.
-- **CRD validation webhook**: capacity 음수, 충돌 selector, 잘못된 provider config 등 거절.
+- **CRD 검증**: capacity 음수, 잘못된 기간·provider config 등 거절. 스키마와 CEL 로 하고 webhook 은 두지 않는다.
 - **Dry-run 모드**: "이 결정을 내릴 뻔했다" 로그만, 실제 wake/shutdown 안 함.
 
 **Phase 3 (확장)**
@@ -482,7 +482,7 @@ flowchart LR
     WolB ==>|L2 broadcast| M2
 ```
 
-Phase 1 은 **단일 서브넷**을 가정한다 — wol-agent DaemonSet 인스턴스가 하나의 서브넷만 커버. 다중 서브넷이 필요해지면 (a) 서브넷별 wol-agent DaemonSet 을 별도 배치하고, (b) `Machine.spec.power.wol.subnet` (또는 동등한 라벨) 로 어느 agent 가 깨워야 할지 라우팅한다. 이 구조는 Phase 1 의 인터페이스를 깨지 않는다 — Phase 2 에서 mini doc 으로 다룬다.
+Phase 1 은 **단일 서브넷**을 가정한다 — wol-agent DaemonSet 인스턴스가 하나의 서브넷만 커버. 다중 서브넷이 필요해지면 (a) 서브넷별 wol-agent DaemonSet 을 별도 배치하고, (b) `Machine.spec.power.wol.subnet` (또는 동등한 라벨) 로 어느 agent 가 깨워야 할지 라우팅한다. 이 구조는 Phase 1 의 인터페이스를 깨지 않는다 — Phase 3 에서 mini doc 으로 다룬다.
 
 ### Leader Election
 
