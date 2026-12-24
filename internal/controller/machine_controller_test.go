@@ -1033,7 +1033,10 @@ func TestReconcileDrainingConfirmsEmptyWithAPI(t *testing.T) {
 	}
 }
 
-func TestReconcileDrainingTimesOutUncordonsAndFails(t *testing.T) {
+// TestReconcileDrainingTimesOutUncordonsAndReturnsToReady: a drain that runs out
+// of time stops without evicting anything more: ONP's cordon is lifted and the
+// Machine is Ready again, with the timeout on its DrainSucceeded condition.
+func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	t.Parallel()
 
 	m := machine(v1alpha1.MachineStateDraining, nil)
@@ -1059,8 +1062,8 @@ func TestReconcileDrainingTimesOutUncordonsAndFails(t *testing.T) {
 		t.Errorf("evicted = %v, want none (timeout stops before evicting)", f.evicted)
 	}
 	got := f.getMachine(t)
-	if got.Status.State != v1alpha1.MachineStateFailed {
-		t.Errorf("state = %q, want %q", got.Status.State, v1alpha1.MachineStateFailed)
+	if got.Status.State != v1alpha1.MachineStateReady {
+		t.Errorf("state = %q, want %q", got.Status.State, v1alpha1.MachineStateReady)
 	}
 	cond := condition(got, v1alpha1.ConditionDrainSucceeded)
 	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "DrainTimeout" {
@@ -1071,7 +1074,7 @@ func TestReconcileDrainingTimesOutUncordonsAndFails(t *testing.T) {
 		t.Fatalf("get node: %v", err)
 	}
 	if node.Spec.Unschedulable {
-		t.Error("node still cordoned, want uncordoned on the Failed path")
+		t.Error("node still cordoned, want uncordoned once the drain stopped")
 	}
 }
 
@@ -1111,7 +1114,7 @@ func doNotDisruptPod(name, nodeName string) *corev1.Pod {
 
 // TestReconcileDrainingSkipsDoNotDisruptPod: an unforced drain must not evict a
 // do-not-disrupt pod, and the pod keeps the node non-empty, so the Machine stays
-// Draining (it later times out into Failed) rather than powering off the node.
+// Draining (until the drain times out) rather than powering off the node.
 func TestReconcileDrainingSkipsDoNotDisruptPod(t *testing.T) {
 	t.Parallel()
 
@@ -1172,6 +1175,12 @@ func TestDrainTimeoutResolution(t *testing.T) {
 			labels: map[string]string{"pool": "a"},
 			pools:  []client.Object{nodePool("pool-a", map[string]string{"pool": "a"}, ptrInt32(60))},
 			want:   60 * time.Second,
+		},
+		{
+			name:   "a timeout stored before the CRD's minimum is raised to it",
+			labels: map[string]string{"pool": "a"},
+			pools:  []client.Object{nodePool("pool-a", map[string]string{"pool": "a"}, ptrInt32(5))},
+			want:   20 * time.Second,
 		},
 		{
 			name:   "no matching pool uses default",
@@ -1264,9 +1273,9 @@ func TestReconcileDrainingDoesNotClaimOperatorCordon(t *testing.T) {
 	}
 }
 
-// TestReconcileDrainingTimeoutLeavesOperatorCordon: on the drain-timeout Failed
-// path, ONP uncordons only its own cordon — an operator's pre-existing cordon
-// stays in place.
+// TestReconcileDrainingTimeoutLeavesOperatorCordon: on drain timeout ONP
+// uncordons only its own cordon — an operator's pre-existing cordon stays in
+// place.
 func TestReconcileDrainingTimeoutLeavesOperatorCordon(t *testing.T) {
 	t.Parallel()
 
@@ -1287,8 +1296,8 @@ func TestReconcileDrainingTimeoutLeavesOperatorCordon(t *testing.T) {
 
 	f.reconcile(t)
 
-	if got := f.getMachine(t); got.Status.State != v1alpha1.MachineStateFailed {
-		t.Fatalf("state = %q, want Failed", got.Status.State)
+	if got := f.getMachine(t); got.Status.State != v1alpha1.MachineStateReady {
+		t.Fatalf("state = %q, want Ready", got.Status.State)
 	}
 	if n := f.getNode(t, "node-a"); !n.Spec.Unschedulable {
 		t.Error("operator cordon lifted on timeout, want preserved (only ONP's own cordon is lifted)")
