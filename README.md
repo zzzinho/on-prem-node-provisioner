@@ -62,7 +62,7 @@ stateDiagram-v2
   ShuttingDown --> Off: Node NotReady 확인
   ShuttingDown --> Failed: shutdown timeout
   Failed --> Ready: 늦게라도 Node 가 Ready (shutdown timeout 제외)
-  Failed --> Off: onp.io/wake-now, 실패 뒤 Node NotReady (boot timeout 제외)
+  Failed --> Off: onp.io/wake-now, 실패 뒤 Node NotReady (boot timeout, 전원 켜기 실패 제외)
 ```
 
 `Failed` 는 호스트가 켜졌는지 꺼졌는지 ONP 가 알 수 없거나, 켜졌지만 풀의 template 을 받지 않는다는 뜻입니다. Node 상태가 답을 주면 ONP 가 스스로 벗어나고, `onp.io/wake-now` 를 달면 어떤 이유로 실패했든 다시 깨웁니다. `Machine.status` 를 손으로 고칠 일은 없습니다([트러블슈팅](#트러블슈팅) 참고).
@@ -248,7 +248,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | 이미지 경로. tag 가 비면 차트의 `appVersion`. |
 | `controller.bootTimeout` | `10m` | 깨운 노드가 이 안에 Ready 가 안 되면 `Failed`. 그 사이 wake 를 다시 보냅니다. 노드가 늦게라도 올라올 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. |
 | `controller.powerOnRetryTimeout` | `30m` | 전원 켜기 요청 자체가 이만큼 계속 실패하면(wol-agent 다운, 토큰 불일치 등) `Failed` 로 옮깁니다. 그 전까지는 15초마다 다시 시도합니다. 마지막 요청이 실제로 닿았을 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. 0 이하이면 컨트롤러가 시작하지 않습니다. |
-| `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. 사람이 확인할 때까지 다시 끄거나 켜지 않습니다. |
+| `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. Node 가 Ready 인 동안은 다시 끄지 않고 사람을 기다립니다. 이 실패 뒤에 Node 가 NotReady 로 바뀌면 `Off` 로 옮기고, pending 파드가 있으면 다시 켭니다. |
 | `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. `ShutdownTimeout`·`TemplateRejected` 로 `Failed` 가 된 뒤에 NotReady 로 바뀐 노드도 같습니다. |
 | `controller.replicas` / `controller.leaderElect` | `1` / `false` | 여러 replica 를 쓰려면 `leaderElect: true` 도 켜야 합니다. |
 | `wolAgent.auth.enabled` | `true` | 컨트롤러와 wol-agent 사이 bearer token 인증. 차트가 토큰 Secret 을 만들고 업그레이드 때도 유지합니다. |
@@ -290,6 +290,12 @@ Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용
 #### `Failed` 가 종착 상태이던 버전(0.8.6 이하)에서 올릴 때
 
 이미 `Failed` 인 Machine 도 새 규칙을 따릅니다. drain timeout 으로 멈춘 Machine 은 `Ready` 로 돌아가고, 깨우기에 실패했지만 지금 Node 가 Ready 인 Machine 도 `Ready` 가 됩니다.
+
+`Failed` 인 Machine 에 `onp.io/wake-now` 가 남아 있으면 올린 직후 그 Machine 을 깨웁니다. 원하지 않으면 올리기 전에 찾아서 어노테이션을 지웁니다(`kubectl annotate machine <이름> onp.io/wake-now-`).
+
+```bash
+kubectl get machines -o json | jq -r '.items[] | select(.status.state == "Failed" and .metadata.annotations["onp.io/wake-now"] == "true") | .metadata.name'
+```
 
 ## 관측성
 
