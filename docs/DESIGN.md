@@ -354,7 +354,7 @@ PowerProvider:
 
 ### 3.5 Future Work
 
-Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점에 별도 mini doc 으로 다룬다. 1.0 에 꼭 필요한 것과 순서는 [`ROADMAP.md`](../ROADMAP.md) 의 "v1.0" 절이 정한다.
+Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점에 별도 mini doc 으로 다룬다. 1.0 에 넣는 것은 [`ROADMAP.md`](../ROADMAP.md) 의 "v1.0" 절이 정한다.
 
 **Phase 2 (운영성)**
 - **배치 스케줄링 + bin-packing**: 여러 pending 파드를 한꺼번에 보고 최소 노드 집합을 깨움.

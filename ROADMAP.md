@@ -416,32 +416,19 @@
 
 ---
 
-## v1.0 — 필수 범위
+## v1.0 — 범위
 
-**기준**: 1.0 은 세 가지를 약속한다. 아래 항목은 모두 이 셋 가운데 하나를 지키는 데 필요하다.
+**목적**: 개인 클러스터의 물리 노드를 필요할 때 켜고, 필요 없으면 끈다. 0.8.6 이 이미 한다. 1.0 은 여기에 둘만 더하고 기능 개발을 멈춘다. 그 뒤에는 쓰면서 불편한 것만 고친다.
 
-1. 이미지를 직접 빌드하지 않고 설치할 수 있다.
-2. 어떤 실패에서도 `Machine.status` 를 손으로 고치지 않고 벗어날 수 있다.
-3. 1.0 에서 받아들인 객체와 설정이 1.x 안에서 깨지지 않는다.
+- [ ] **V1.1 CRD 검증** — 나중에 실패할 값을 `kubectl apply` 에서 거부한다: 형식이 틀린 기간, `wol` 블록이 없는 `provider: wol`, 음수 capacity, `minNodes > maxNodes` 등. CRD 스키마와 CEL 로 하고 webhook 은 두지 않는다. 풀 selector 겹침처럼 두 객체를 함께 봐야 하는 것은 지금처럼 Event 로 알린다.
+- [ ] **V1.2 `Failed` 복구** — 지금은 `kubectl patch --subresource=status` 로만 벗어난다.
+  - [ ] 늦게라도 Ready 가 된 노드는 컨트롤러가 `Ready` 로 편입한다.
+  - [ ] drain 이 제한 시간 안에 끝나지 않은 노드는 `Failed` 로 보내지 않고 `Ready` 로 돌린다.
+  - [ ] 나머지 실패는 운영자가 `onp.io/wake-now` 로 다시 시작한다. 끄기를 확인하지 못한 노드는 켜져 있을 수 있어 자동으로 풀지 않는다.
 
-셋째 때문에 순서가 있다. 검증을 조이거나 이름을 바꾸는 일은 1.0 뒤에는 호환성을 깨는 변경이라 앞에 둔다.
+**남에게 배포하기로 하면 할 것** (지금은 하지 않는다): `onp.io/v1` API 와 `Machine` 이름 결정(Cluster API 와 겹친다), 공개 이미지·차트와 릴리스 노트, 1.x 호환성 약속 문서, RC 기간. 다른 사용자가 없으면 필요하지 않다.
 
-- [ ] **V1.1 CRD 검증** (기준 3) — 나중에 실패할 값을 `kubectl apply` 에서 거부한다: 형식이 틀린 기간, `wol` 블록이 없는 `provider: wol`, 음수 capacity, `minNodes > maxNodes` 등. CRD 스키마와 CEL 로 하고 webhook 은 두지 않는다. 풀 selector 겹침처럼 두 객체를 함께 봐야 하는 것은 지금처럼 Event 로 알린다.
-- [ ] **V1.2 `Failed` 복구** (기준 2) — 지금은 `kubectl patch --subresource=status` 로만 벗어난다.
-  - [ ] Node 의 실제 상태가 답을 주면 컨트롤러가 스스로 벗어난다. 늦게라도 Ready 가 된 노드는 `Ready` 로 편입하고, drain 이 제한 시간 안에 끝나지 않은 노드는 `Failed` 로 보내지 않고 `Ready` 로 돌린다.
-  - [ ] 깨우다 실패한 Machine 은 `maxNodes` 자리를 놓은 뒤 scale-up 이 마지막 후보로 다시 깨운다. 건강한 후보가 있으면 고르지 않는다.
-  - [ ] 끄기를 확인하지 못한 실패는 모호하므로 `Failed` 에 남긴다. 운영자는 어느 실패에서든 `onp.io/wake-now` 로 다시 시작한다.
-  - [ ] 결함: 같은 Node 를 가리키는 Machine 둘이 `Off` 이면 scale-up 이 그중 하나를 고르고 깨우는 중으로 본다. 건강한 다른 Machine 이 있어도 파드가 계속 Pending 이다(시뮬레이션에서 12시간).
-- [ ] **V1.3 API `v1`** (기준 3) — `onp.io/v1` 을 저장 버전으로 두고 `v1alpha1` 은 당분간 함께 제공한다. 그 전에 필드를 한 번 훑고, `Machine` 이름을 유지할지 정한다(Cluster API 와 이름이 겹친다. 1.0 뒤에는 바꿀 수 없다).
-- [ ] **V1.4 공개 배포물** (기준 1) — 태그를 밀면 이미지 셋과 Helm 차트가 공개 레지스트리에 올라가고 릴리스 노트가 생긴다. 차트에 `imagePullSecrets` 를 더한다.
-- [ ] **V1.5 호환성 약속** (기준 3) — 지원하는 Kubernetes 버전, 1.x 에서 지키는 것(CRD, values, 컨트롤러 인자, 메트릭, 어노테이션), 업그레이드 절차를 문서로 정한다.
-- [ ] **V1.6 실기 확인과 RC** — 아직 보지 못한 경로 가운데 1.0 이 약속하는 것을 확인한다: 밖에서 끈 노드(`NodeLost`), 손으로 켠 노드(`Adopted`), wol-agent 다운과 토큰 불일치, V1.2 의 복구. 그다음 `1.0.0-rc.1` 을 배포해 두 주 동안 문제없이 도는지 본다.
-
-**1.0 에 넣지 않는 것**: 아래 Phase 2, 3 의 나머지. 모두 필드나 enum 값을 더하는 일이라 1.x 에서 호환성을 깨지 않고 넣을 수 있다.
-
-- IPMI, Redfish, hard-cut: 확인할 BMC 장비가 없다. 확인하지 못한 전원 제어를 1.0 의 약속에 넣지 않는다.
-- 묶음 스케줄링, `WhenUnderutilized`: 최적화다. 지금은 노드를 하나씩 깨워 느릴 뿐, `maxNodes` 안에서 파드는 모두 받는다.
-- 대시보드, dry-run: 있으면 편하지만 없어도 기준 셋을 지킨다.
+**알고 두는 결함**: Machine 둘이 같은 Node 를 가리키고 둘 다 `Off` 이면 scale-up 이 하나를 고른 뒤 깨우는 중으로 본다. 건강한 다른 Machine 이 있어도 파드가 계속 Pending 이다(시뮬레이션에서 12시간). 설정이 잘못됐을 때만 생기고 `DuplicateNode` Event 로 보인다.
 
 ---
 
@@ -452,6 +439,7 @@
 - [ ] **IPMI provider** (full bidirectional: PowerOn / PowerOff / PowerStatus)
   - [ ] BMC provider 를 넣기 전에 Booting 중 `PowerOn` 재전송을 마지막 전송 시각 기준으로 제한한다. 지금은 reconcile 마다 보내 wake 한 번에 4~6번 나가고, 호출이 초 단위인 BMC 에서는 worker 하나가 막혀 다른 Machine 의 reconcile 이 늦어진다. 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정). 전송 시각을 `status` 에만 적으면 부족하다: 두 번째 reconcile 이 첫 번째 직후에 시작하면 캐시에 그 값이 아직 없다.
 - [ ] Prometheus / Grafana 샘플 대시보드
+- [ ] 부트 실패 자동 재시도 — 후보 순서, 동시 재시도 제한, `cooldown.scaleUp` 과 얽힌다. 부팅 실패가 잦을 때 다시 본다. 그 전에는 `wake-now` 로 다시 깨운다.
 - [ ] Dry-run 모드 (PowerOn/Off 호출 로깅만)
 - [ ] `provider.PowerOff` 활성화 — 무응답 노드 hard-cut fallback
 
