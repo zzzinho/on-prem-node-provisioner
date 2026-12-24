@@ -180,6 +180,6 @@ kubectl get pods -A --field-selector spec.nodeName=worker-1   # workload 파드 
 | --- | --- | --- |
 | 01 | [scale-up-wol-wake](01-scale-up-wol-wake.md) | pending 파드 → 적합 노드 WoL 실 wake (workload-aware proactive) |
 | 02 | [scale-down-poweroff](02-scale-down-poweroff.md) | 빈 노드 cordon → drain(PDB 존중) → 실 poweroff |
-| 03 | [do-not-disrupt-pod](03-do-not-disrupt-pod.md) | 보호 파드 무중단 + 수동 drain hard-guard → 타임아웃 Failed |
+| 03 | [do-not-disrupt-pod](03-do-not-disrupt-pod.md) | 보호 파드 무중단 + 수동 drain hard-guard → 타임아웃 뒤 Ready 복귀 |
 | 04 | [do-not-disrupt-node](04-do-not-disrupt-node.md) | 노드 단위 자동 축소 제외 |
 | 05 | [drain-force](05-drain-force.md) | 보호 면제 해제 강제 evict (PDB 는 여전히 존중) |
