@@ -263,6 +263,11 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		return r.promoteToReady(ctx, m)
 	}
 	if !wakeRequested(m) {
+		// fail takes wake-now before it writes Failed, so a run past its timeout is
+		// a failure cut short in between, not a withdrawn wake.
+		if expired, err := r.failExpiredPowerOn(ctx, m, r.Clock.Now()); expired {
+			return ctrl.Result{}, err
+		}
 		// A wake withdrawn while its power-on was failing is over; the next wake
 		// gets its own retry timeout.
 		if closePowerOnFailure(m) {
@@ -285,10 +290,8 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		r.repeats.Event(r.Recorder, now, m, corev1.EventTypeWarning, reasonPowerOnFailed,
 			fmt.Sprintf("power-on failed: %v", err))
 		recordPowerOnFailure(m, err, now)
-		if powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
-			msg := fmt.Sprintf("power-on kept failing for %s: %v", r.PowerOnRetryTimeout, err)
-			setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse, reasonPowerOnTimeout, msg)
-			return ctrl.Result{}, r.fail(ctx, m, reasonPowerOnTimeout, msg)
+		if expired, ferr := r.failExpiredPowerOn(ctx, m, now); expired {
+			return ctrl.Result{}, ferr
 		}
 		if uerr := r.Status().Update(ctx, m); uerr != nil {
 			return ctrl.Result{}, fmt.Errorf("update machine %q after power-on failure: %w", m.Name, uerr)

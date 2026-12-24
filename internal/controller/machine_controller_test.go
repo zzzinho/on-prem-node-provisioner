@@ -1072,6 +1072,9 @@ func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "DrainTimeout" || time.Since(cond.LastTransitionTime.Time) > time.Hour {
 		t.Errorf("DrainSucceeded condition = %+v, want False/DrainTimeout dated now", cond)
 	}
+	if got.Status.DrainStartTime != nil {
+		t.Errorf("drainStartTime = %v on a Ready Machine, want it cleared", got.Status.DrainStartTime)
+	}
 	var node corev1.Node
 	if err := f.cl.Get(context.Background(), types.NamespacedName{Name: "node-a"}, &node); err != nil {
 		t.Fatalf("get node: %v", err)

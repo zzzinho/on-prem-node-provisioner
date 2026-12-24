@@ -181,6 +181,8 @@ func (tl *timeline) wantNoTraceOfFailedWake() {
 func TestFailedMachineFollowsItsNode(t *testing.T) {
 	t.Parallel()
 
+	cordoned := cutOffNode() // by the scale-down before the wake that failed
+	cordoned.Spec.Unschedulable, cordoned.Annotations = true, map[string]string{v1alpha1.AnnotationCordonedByONP: "true"}
 	tests := []struct {
 		name   string
 		reason string
@@ -188,8 +190,8 @@ func TestFailedMachineFollowsItsNode(t *testing.T) {
 		then   func(*timeline)
 		want   []v1alpha1.MachineState
 	}{
-		{name: "a boot that ends after its timeout is back in service",
-			reason: reasonBootTimeout, node: cutOffNode(), then: (*timeline).comesUp, want: []v1alpha1.MachineState{stFailed, stReady}},
+		{name: "a boot that ends after its timeout is back in service, without ONP's cordon",
+			reason: reasonBootTimeout, node: cordoned, then: (*timeline).comesUp, want: []v1alpha1.MachineState{stFailed, stReady}},
 		{name: "a host switched on by hand after its power-on kept failing is back in service",
 			reason: reasonPowerOnTimeout, node: cutOffNode(), then: (*timeline).comesUp, want: []v1alpha1.MachineState{stFailed, stReady}},
 		{name: "a host that never came up stays Failed, even with no Node left",
@@ -233,6 +235,9 @@ func TestFailedMachineFollowsItsNode(t *testing.T) {
 			tl.wantStates(tt.want...)
 			if tt.node != nil && tl.node() == nil {
 				t.Error("Node deleted, want it kept: its host may still be running")
+			}
+			if n := tl.node(); n != nil && n.Spec.Unschedulable {
+				t.Error("Node still cordoned by ONP, want it uncordoned")
 			}
 			if tl.machine(t, "a").Status.State != stFailed {
 				tl.wantNoTraceOfFailedWake()
@@ -388,7 +393,8 @@ func TestCordonPlacedOnAFailedMachineStays(t *testing.T) {
 }
 
 // TestRefusedTemplateKeepsMachineFailed: a Machine whose Node is up but refuses the
-// pool's template stays Failed until the Node takes it.
+// pool's template stays Failed until the Node takes it. The refusal is reported every
+// five minutes, not on every try.
 func TestRefusedTemplateKeepsMachineFailed(t *testing.T) {
 	t.Parallel()
 
@@ -413,8 +419,8 @@ func TestRefusedTemplateKeepsMachineFailed(t *testing.T) {
 	if attempts < 60 || attempts > 62 {
 		t.Errorf("template tried %d times in an hour, want once a minute", attempts)
 	}
-	if events := drainEvents(tl.machineRec); !eventWith(events, corev1.EventTypeWarning, reasonTemplateRejected) {
-		t.Errorf("events = %q, want a Warning TemplateRejected", events)
+	if n := countEvents(drainEvents(tl.machineRec), corev1.EventTypeWarning, reasonTemplateRejected); n < 12 || n > 13 {
+		t.Errorf("Warning TemplateRejected sent %d times in an hour, want once every five minutes", n)
 	}
 
 	refuse = false

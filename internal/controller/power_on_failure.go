@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -59,6 +61,18 @@ func closePowerOnFailure(m *v1alpha1.Machine) bool {
 func powerOnRetryExpired(m *v1alpha1.Machine, now time.Time, timeout time.Duration) bool {
 	since, open := powerOnFailingSince(m)
 	return open && now.Sub(since) >= timeout
+}
+
+// failExpiredPowerOn fails m when its power-on has kept failing for the whole retry
+// timeout, and reports whether it had. The message carries the last error recorded.
+func (r *MachineReconciler) failExpiredPowerOn(ctx context.Context, m *v1alpha1.Machine, now time.Time) (bool, error) {
+	if !powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
+		return false, nil
+	}
+	last := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionPowerOnSucceeded)
+	msg := fmt.Sprintf("power-on kept failing for %s: %s", r.PowerOnRetryTimeout, last.Message)
+	setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse, reasonPowerOnTimeout, msg)
+	return true, r.fail(ctx, m, reasonPowerOnTimeout, msg)
 }
 
 // requeueForPowerOn returns how long to wait before retrying a failed power-on:
