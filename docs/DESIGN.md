@@ -270,9 +270,9 @@ sequenceDiagram
     Sched->>API: bind Pod → Node
 ```
 
-boot timeout (컨트롤러 플래그 `--boot-timeout`, 기본 10분) 내에 Node Ready 가 관찰되지 않으면 컨트롤러는 `Machine.status.state = Failed` 로 옮기고 Event를 발생시킨다. 풀 단위가 아니라 컨트롤러 전역 설정인 이유는, 부트 SLA 가 워크로드 정책(`NodePool`)이 아니라 하드웨어·BIOS·네트워크 특성에 달려 있어 배포 단위로 한 번 정하는 게 자연스럽기 때문이다. Booting 동안에는 `BootStartTime` 뒤 폴링 간격(15초)이 지난 시점부터 Booting reconcile 이 돌 때마다 `PowerOn` 을 재전송한다. 재전송하는 이유는 `Off` 진입(Node NotReady)이 kubelet 이 멈추는 시점이라 OS 종료 완료보다 앞서고, 그 직후 보낸 첫 매직 패킷은 버려질 수 있기 때문이다(켜진 보드에 power-on 은 no-op 이라 반복해도 안전). 재전송 판정은 마지막으로 보낸 시각을 보지 않는다. reconcile 은 15초 requeue 뿐 아니라 Machine 과 Node 의 이벤트로도 돌고(두 watch 모두 predicate 가 없다), 그래서 kubelet 이 Node 를 등록하는 순간에는 명령이 수십 ms 간격으로 두세 번 나간다. 2026-12-13 의 실기 wake 세 번에서 간격은 15.0초, 13.6초, 14.0초, 2.8초, 27~50ms 였고 wake 한 번에 4~5번 나갔다. WoL 에서는 해가 없다(상태 전이·Event·재시도 한도·boot timeout 은 그대로이며, `onp_power_on_total` 만 보낸 명령 수만큼 오른다). BMC 기반 provider 는 다르다. 호출이 초 단위로 걸리고 Machine 컨트롤러의 worker 가 하나라 다른 Machine 의 reconcile 이 늦어지며, 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정, 확인하지 않았다). 그래서 BMC provider 를 넣기 전에 재전송을 마지막 전송 시각 기준으로 제한한다(ROADMAP Phase 2). 재전송이 `Failed` 직전까지 이어지므로, 마지막 패킷을 늦게 받았거나 POST 가 긴 호스트는 `Failed` 뒤에 올라올 수 있다. 그래서 `Failed` 가 된 시각부터 boot timeout 동안은 그 Machine 이 `maxNodes` 자리를 잡는다(0.8.4). 규칙과 한계는 아래 power-on 에러와 같다. `Failed` 뒤에 다시 깨우는 규칙은 아래 "`Failed` 에서 나가는 길" 에 있다.
+boot timeout (컨트롤러 플래그 `--boot-timeout`, 기본 10분) 내에 Node Ready 가 관찰되지 않으면 컨트롤러는 `Machine.status.state = Failed` 로 옮기고 Event를 발생시킨다. 풀 단위가 아니라 컨트롤러 전역 설정인 이유는, 부트 SLA 가 워크로드 정책(`NodePool`)이 아니라 하드웨어·BIOS·네트워크 특성에 달려 있어 배포 단위로 한 번 정하는 게 자연스럽기 때문이다. Booting 동안에는 `BootStartTime` 뒤 폴링 간격(15초)이 지난 시점부터 Booting reconcile 이 돌 때마다 `PowerOn` 을 재전송한다. 재전송하는 이유는 `Off` 진입(Node NotReady)이 kubelet 이 멈추는 시점이라 OS 종료 완료보다 앞서고, 그 직후 보낸 첫 매직 패킷은 버려질 수 있기 때문이다(켜진 보드에 power-on 은 no-op 이라 반복해도 안전). 재전송 판정은 마지막으로 보낸 시각을 보지 않는다. reconcile 은 15초 requeue 뿐 아니라 Machine 과 Node 의 이벤트로도 돌고(두 watch 모두 predicate 가 없다), 그래서 kubelet 이 Node 를 등록하는 순간에는 명령이 수십 ms 간격으로 두세 번 나간다. 2026-12-13 의 실기 wake 세 번에서 간격은 15.0초, 13.6초, 14.0초, 2.8초, 27~50ms 였고 wake 한 번에 4~5번 나갔다. WoL 에서는 해가 없다(상태 전이·Event·재시도 한도·boot timeout 은 그대로이며, `onp_power_on_total` 만 보낸 명령 수만큼 오른다). BMC 기반 provider 는 다르다. 호출이 초 단위로 걸리고 Machine 컨트롤러의 worker 가 하나라 다른 Machine 의 reconcile 이 늦어지며, 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정, 확인하지 않았다). 그래서 BMC provider 를 넣기 전에 재전송을 마지막 전송 시각 기준으로 제한한다(ROADMAP Phase 2). 재전송이 `Failed` 직전까지 이어지므로, 마지막 패킷을 늦게 받았거나 POST 가 긴 호스트는 `Failed` 뒤에 올라올 수 있다. 그래서 `Failed` 가 된 시각부터 boot timeout 동안은 그 Machine 이 `maxNodes` 자리를 잡는다(0.8.4). 규칙과 한계는 아래 power-on 에러와 같다. 그 뒤의 규칙은 아래 "`Failed` 에서 나가는 길" 에 있다.
 
-power-on 요청 자체가 에러면(wol-agent 다운, 토큰 불일치, agent 의 송신 실패, Machine 에 `power.wol` 없음, 0.8.4 부터는 컨트롤러에 등록되지 않았거나 `CanPowerOn` 이 false 인 provider) Booting 으로 가지 않고 `Off` 에서 15초마다 다시 시도한다. 이 깨우기는 `maxNodes` 자리를 계속 잡는다: agent 가 살아나면 켜질 노드라, 자리에서 빼고 다른 Machine 을 깨우면 상한을 넘을 수 있다. 대신 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`)로 옮기고 wake-now 를 지운다(0.8.3). 다만 자리는 바로 풀지 않는다. 응답이 에러여도 패킷은 나갔을 수 있고(agent 가 보낸 뒤 요청이 timeout), 사람이 직접 켰을 수도 있어서, 이때 풀면 다른 Machine 을 깨운 뒤 늦게 올라온 노드와 합쳐 상한을 넘는다. 그래서 `Failed` 가 된 시각(Ready condition 의 `lastTransitionTime`)부터 boot timeout 동안은 Node 가 NotReady 여도 자리로 세고, 막힌 파드는 그 창이 끝나는 시각에 다시 판단한다. 창이 지나면 기존 규칙대로 Node 가 Ready 일 때만 센다. 그래서 켜기가 계속 실패하는 Machine 대신 다른 Machine 이 깨워지기까지 최대 한도 + boot timeout(기본 40분)이 걸린다. boot timeout 으로 `Failed` 가 된 Machine 도 같은 창으로 자리를 잡는다(0.8.4). 그래서 Booting 이 된 때부터 다른 Machine 이 깨워지기까지 boot timeout 두 번(기본 20분)이 걸리고, 켜기가 한도 직전까지 실패하다 받아들여졌는데 Ready 가 안 되면 최대 한도 + boot timeout 두 번(기본 50분)이 걸린다. 창이 지난 뒤에 올라오는 노드는 막지 못한다. 그 노드는 `Ready` 로 편입되고, 그 사이 깨운 Machine 과 합쳐 상한을 하나 넘긴다. ONP 는 상한을 넘겼다는 이유로 노드를 끄지 않으므로, 둘 중 하나가 비어 scale-down 될 때까지 넘친 채로 남는다. 창을 무기한으로 두지 않은 것은 정말 죽은 Machine 하나가 풀의 scale-up 을 영원히 막기 때문이다. 그래서 마지막 power-on 뒤 boot timeout 이 지나서 올라오는 노드와 창이 지난 뒤 사람이 켠 노드는 받아들인 위험으로 둔다. 기준 시각은 `PowerOnSucceeded=False`(reason `PowerOnFailed`)의 `lastTransitionTime` 이다. 새 status 필드를 두지 않으려고 condition 을 썼고, 대신 성공(True)·한도 초과(reason `PowerOnTimeout`)·wake-now 철회·Node Ready·`Off` 진입(NodeLost, 전원 끔)에서 이 실패 기록을 닫아 이전 깨우기의 실패가 다음 깨우기의 한도에 섞이지 않게 한다. 한도를 boot timeout 보다 길게 둔 것은 agent 롤링·재시작 같은 일시 장애로 건강한 Machine 이 마지막 후보로 밀리지 않게 하기 위해서다.
+power-on 요청 자체가 에러면(wol-agent 다운, 토큰 불일치, agent 의 송신 실패, Machine 에 `power.wol` 없음, 0.8.4 부터는 컨트롤러에 등록되지 않았거나 `CanPowerOn` 이 false 인 provider) Booting 으로 가지 않고 `Off` 에서 15초마다 다시 시도한다. 이 깨우기는 `maxNodes` 자리를 계속 잡는다: agent 가 살아나면 켜질 노드라, 자리에서 빼고 다른 Machine 을 깨우면 상한을 넘을 수 있다. 대신 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`)로 옮기고 wake-now 를 지운다(0.8.3). 다만 자리는 바로 풀지 않는다. 응답이 에러여도 패킷은 나갔을 수 있고(agent 가 보낸 뒤 요청이 timeout), 사람이 직접 켰을 수도 있어서, 이때 풀면 다른 Machine 을 깨운 뒤 늦게 올라온 노드와 합쳐 상한을 넘는다. 그래서 `Failed` 가 된 시각(Ready condition 의 `lastTransitionTime`)부터 boot timeout 동안은 Node 가 NotReady 여도 자리로 세고, 막힌 파드는 그 창이 끝나는 시각에 다시 판단한다. 창이 지나면 기존 규칙대로 Node 가 Ready 일 때만 센다. 그래서 켜기가 계속 실패하는 Machine 대신 다른 Machine 이 깨워지기까지 최대 한도 + boot timeout(기본 40분)이 걸린다. boot timeout 으로 `Failed` 가 된 Machine 도 같은 창으로 자리를 잡는다(0.8.4). 그래서 Booting 이 된 때부터 다른 Machine 이 깨워지기까지 boot timeout 두 번(기본 20분)이 걸리고, 켜기가 한도 직전까지 실패하다 받아들여졌는데 Ready 가 안 되면 최대 한도 + boot timeout 두 번(기본 50분)이 걸린다. 창이 지난 뒤에 올라오는 노드는 막지 못한다. 그 노드는 `Ready` 로 편입되고, 그 사이 깨운 Machine 과 합쳐 상한을 하나 넘긴다. ONP 는 상한을 넘겼다는 이유로 노드를 끄지 않으므로, 둘 중 하나가 비어 scale-down 될 때까지 넘친 채로 남는다. 창을 무기한으로 두지 않은 것은 정말 죽은 Machine 하나가 풀의 scale-up 을 영원히 막기 때문이다. 그래서 마지막 power-on 뒤 boot timeout 이 지나서 올라오는 노드와 창이 지난 뒤 사람이 켠 노드는 받아들인 위험으로 둔다. 기준 시각은 `PowerOnSucceeded=False`(reason `PowerOnFailed`)의 `lastTransitionTime` 이다. 새 status 필드를 두지 않으려고 condition 을 썼고, 대신 성공(True)·한도 초과(reason `PowerOnTimeout`)·wake-now 철회·Node Ready·`Off` 진입(NodeLost, 전원 끔)에서 이 실패 기록을 닫아 이전 깨우기의 실패가 다음 깨우기의 한도에 섞이지 않게 한다. 한도를 boot timeout 보다 길게 둔 것은 `Failed` 가 된 Machine 을 ONP 가 다시 깨우지 않으므로, agent 롤링·재시작 같은 일시 장애를 사람이 풀 일로 만들지 않기 위해서다.
 
 **Cordon 수명주기 (scale-down ↔ scale-up 연결).** scale-down 이 cordon 한 노드는 `Draining → ShuttingDown → Off` 내내 cordon 된 채로 전원이 꺼지고, 이후 scale-up 으로 다시 깨어나 `Ready` 가 될 때 컨트롤러가 자동으로 uncordon 한다. Phase 1 노드는 long-lived 라 같은 Node 객체가 재사용되므로, cordon 을 안 풀면 깨운 노드가 `unschedulable` 로 남아 정작 깨운 원인이 된 pending 파드를 못 받는다. 운영자가 손으로 cordon 한 노드까지 풀어버리지 않도록, ONP 는 자기가 cordon 할 때 Node 에 `onp.io/cordoned-by-onp` 마커를 달고 wake 시 **마커가 있는 노드만** uncordon 한다 (drain timeout 경로의 uncordon 도 같은 마커를 지운다). 클라우드 오토스케일러가 노드를 통째로 버리고 새로 만드는 것과 달리, on-prem 의 "같은 노드를 껐다 켠다" 모델에서 생기는 고유한 수명주기다. `nodeRetention: Delete` 인 풀은 꺼질 때 Node 객체가 지워지므로 깨어난 노드는 kubelet 이 새로 등록한 Node 이고, 풀어야 할 cordon 도 마커도 없다.
 
@@ -335,7 +335,6 @@ stateDiagram-v2
   state "Failed: TemplateRejected" as Tmpl
   state "Failed: ShutdownTimeout" as Shut
   Wake --> Ready: Node Ready, template 적용됨
-  Wake --> Off: 자리 유지가 끝난 뒤 scale-up 이 wake-now 를 닮
   Tmpl --> Ready: template 적용됨 (1분마다 재시도)
   Tmpl --> Off: Node NotReady (NodeLost, 유예 1분)
   Shut --> Off: 실패 뒤에 Node NotReady (NodeLost, 유예 1분)
@@ -346,14 +345,14 @@ stateDiagram-v2
 
 - **`wake-now` 는 모든 `Failed` 를 푼다.** `Off` 로 옮기고 어노테이션은 남겨, 이미 있는 `Off` 경로가 켜진 Node 를 편입하거나 전원을 켠다. `Failed` 에 들어갈 때 남은 `wake-now` 를 먼저 지우고 나서 status 를 쓴다. 순서가 반대면 지우기에 실패했을 때 남은 것을 운영자의 요청으로 읽는다. `drain-now` 는 `DrainRefused` 로 알리고 지운다.
 - **`ShutdownTimeout` 은 실패 뒤에 바뀐 NotReady 만 믿는다.** 그 전부터 NotReady 였던 노드는 켜진 채 단절됐을 수 있다. 실패 뒤에 내려간 노드도 `NodeLost` 로 기록하므로 `nodeRetention: Delete` 풀에서 Node 객체를 지우지 않는다.
-- **깨우기에 실패한 Machine 은 scale-up 의 마지막 후보다.** 크기와 상관없이 실패하지 않은 후보가 먼저다. 실패한 Machine 끼리는 한 번에 하나만 다시 깨우고, 가장 오래전에 실패한 것부터 고른다. 작은 것부터 고르면 죽은 두 대가 번갈아 차례를 차지해 고친 Machine 까지 가지 못한다. 다시 깨우는 중이어도 실패하지 않은 후보를 깨우는 것은 막지 않는다. 다만 `maxNodes` 와 `cooldown.scaleUp` 은 재시도에도 똑같이 적용된다. 한 번 `Ready` 가 되면 보통 후보로 돌아간다.
+- **깨우기에 실패한 Machine 은 Node 가 Ready 가 되거나 운영자가 `wake-now` 를 달 때까지 `Failed` 다.** scale-up 의 후보는 `Off` 인 Machine 뿐이다. `wake-now` 가 달린 `Failed` 는 깨우는 중으로 보고 `maxNodes` 에 센다.
 - **`Failed` 를 떠나는 쓰기는 낡은 캐시에 진다.** `Status().Update` 를 그대로 쓰고 Conflict 를 재시도로 덮지 않는다. 캐시가 뒤처졌으면 새 상태를 보고 다시 판정한다.
 
 버린 대안:
 
 - **일정 시간이 지나면 `Failed` → `Off`.** 시간은 호스트가 꺼졌다는 증거가 아니다. 시뮬레이션에서 돌고 있는 노드의 Node 객체를 지웠고 `maxNodes` 를 넘겼다.
 - **복구용 새 어노테이션.** `wake-now` 와 뜻이 겹친다. 둘 다 "이 노드를 다시 쓰겠다" 이고, 켜진 노드를 편입하는 일은 `Off` 경로가 이미 한다.
-- **늘어나는 재시도 간격.** 횟수를 기억할 status 필드가 필요하다. 재시도는 기다리는 파드가 있고 다른 후보가 없을 때만 일어나고, 고정 간격(부팅과 자리 유지, 기본 합계 20분)이면 하루 72번 이하다. 간격이 늘어나면 고친 Machine 이 돌아오는 시간만 길어진다.
+- **scale-up 이 실패한 Machine 을 자동으로 다시 깨운다.** 후보 순서, 동시 재시도 제한, `cooldown.scaleUp` 과 얽히고, 재시도가 cooldown 을 시작시켜 건강한 Machine 을 깨우는 일을 늦춘다. 실패가 잦다는 근거가 생기면 다시 본다.
 
 ### 3.4 Pluggability
 
@@ -392,6 +391,7 @@ Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점
 - **배치 스케줄링 + bin-packing**: 여러 pending 파드를 한꺼번에 보고 최소 노드 집합을 깨움.
 - **`WhenUnderutilized` consolidation**: 덜 차 있는 노드의 워크로드를 재배치하고 끔.
 - **IPMI provider**: full bidirectional 제어 (PowerOn / PowerOff / PowerStatus 전부).
+- **부트 실패 자동 재시도**: 실패가 잦다는 근거가 생기면. 지금은 운영자가 `wake-now` 로 다시 깨운다(3.3 "`Failed` 에서 나가는 길").
 - **CRD validation webhook**: capacity 음수, 충돌 selector, 잘못된 provider config 등 거절.
 - **Dry-run 모드**: "이 결정을 내릴 뻔했다" 로그만, 실제 wake/shutdown 안 함.
 
@@ -471,7 +471,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 | 실패 | 컨트롤러 동작 | 비고 |
 | --- | --- | --- |
-| 부트 타임아웃 (`bootTimeout` 내 Node Ready 없음) | Booting 중 reconcile 마다(부팅 시작 15초 뒤부터) `PowerOn` 재전송, 그래도 Ready 없으면 `Machine.status.state = Failed` + Event | `Failed` 뒤에도 boot timeout 동안은 늦게 올라올 수 있어 `maxNodes` 자리를 잡는다(0.8.4). 그 동안 막힌 파드의 `ScaleUpBlocked` 메시지에 그 Machine 이름과 자리가 풀리는 시각이 나온다(0.8.5). Node 가 늦게라도 Ready 면 `Ready`, 계속 꺼져 있으면 scale-up 이 마지막 후보로 다시 깨운다 |
+| 부트 타임아웃 (`bootTimeout` 내 Node Ready 없음) | Booting 중 reconcile 마다(부팅 시작 15초 뒤부터) `PowerOn` 재전송, 그래도 Ready 없으면 `Machine.status.state = Failed` + Event | `Failed` 뒤에도 boot timeout 동안은 늦게 올라올 수 있어 `maxNodes` 자리를 잡는다(0.8.4). 그 동안 막힌 파드의 `ScaleUpBlocked` 메시지에 그 Machine 이름과 자리가 풀리는 시각이 나온다(0.8.5). Node 가 늦게라도 Ready 면 `Ready`, 계속 꺼져 있으면 운영자의 `wake-now` 를 기다린다 |
 | 매직 패킷 손실 (WoL ack 없음) | 같음 — Node Ready 신호로만 성공 판정 | provider 일반의 원칙 |
 | Drain 행 (PDB 등) | uncordon(ONP 가 건 cordon 만) + `Ready` 로 복귀 + `DrainTimeout` Event(`onp_drain_failure_total{reason="drain_timeout"}`) | `force=true` 는 `do-not-disrupt` 파드까지 evict 하지만 PDB 는 그대로 존중한다. drain 중에 노드가 죽었으면 `Ready` 뒤에 노드 손실 경로로 `Off` 가 된다 |
 | 컨트롤러 재시작 | reconcile 재개 — `Machine.status` 가 source of truth | CRD-driven 상태 머신의 이점 |

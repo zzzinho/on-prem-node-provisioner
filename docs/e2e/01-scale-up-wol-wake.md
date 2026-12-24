@@ -55,6 +55,10 @@
    kubectl delete pod up-probe
    ```
 
+### 함정 — 부팅이 boot timeout 안에 끝나지 않음
+
+Machine 이 `Failed` 가 된다. 늦게라도 Node 가 Ready 가 되면 스스로 `Ready` 로 돌아온다. 아니면 원인을 고친 뒤 `kubectl annotate machine worker-1 onp.io/wake-now=true` 로 다시 깨운다.
+
 ### 함정 — 깨웠는데 파드가 Pending
 
 노드 `worker-1` 에 `onp.io/pool=demo` 라벨이 없으면 wake 는 일어나지만(fit 시뮬레이션은 `template.labels` 사용) 파드가 바인딩되지 않는다. 공통 전제의 노드 라벨을 확인한다.
