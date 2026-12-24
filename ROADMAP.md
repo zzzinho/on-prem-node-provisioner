@@ -416,6 +416,33 @@
 
 ---
 
+## v1.0 — 필수 범위
+
+**기준**: 1.0 은 세 가지를 약속한다. 아래 항목은 모두 이 셋 가운데 하나를 지키는 데 필요하다.
+
+1. 이미지를 직접 빌드하지 않고 설치할 수 있다.
+2. 어떤 실패에서도 `Machine.status` 를 손으로 고치지 않고 벗어날 수 있다.
+3. 1.0 에서 받아들인 객체와 설정이 1.x 안에서 깨지지 않는다.
+
+셋째 때문에 순서가 있다. 검증을 조이거나 이름을 바꾸는 일은 1.0 뒤에는 호환성을 깨는 변경이라 앞에 둔다.
+
+- [ ] **V1.1 CRD 검증** (기준 3) — 나중에 실패할 값을 `kubectl apply` 에서 거부한다: 형식이 틀린 기간, `wol` 블록이 없는 `provider: wol`, 음수 capacity, `minNodes > maxNodes` 등. CRD 스키마와 CEL 로 하고 webhook 은 두지 않는다. 풀 selector 겹침처럼 두 객체를 함께 봐야 하는 것은 지금처럼 Event 로 알린다.
+- [ ] **V1.2 `Failed` 복구** (기준 2) — 지금은 `kubectl patch --subresource=status` 로만 벗어난다.
+  - [ ] Node 의 실제 상태가 답을 주는 실패는 컨트롤러가 스스로 벗어난다. 부팅에 실패한 노드는 간격을 늘려 가며 다시 깨울 수 있게 한다.
+  - [ ] 답이 모호한 실패(끄기를 확인하지 못함)는 `Failed` 에 남긴다. 운영자가 어노테이션 하나로 다시 판정하게 한다.
+- [ ] **V1.3 API `v1`** (기준 3) — `onp.io/v1` 을 저장 버전으로 두고 `v1alpha1` 은 당분간 함께 제공한다. 그 전에 필드를 한 번 훑고, `Machine` 이름을 유지할지 정한다(Cluster API 와 이름이 겹친다. 1.0 뒤에는 바꿀 수 없다).
+- [ ] **V1.4 공개 배포물** (기준 1) — 태그를 밀면 이미지 셋과 Helm 차트가 공개 레지스트리에 올라가고 릴리스 노트가 생긴다. 차트에 `imagePullSecrets` 를 더한다.
+- [ ] **V1.5 호환성 약속** (기준 3) — 지원하는 Kubernetes 버전, 1.x 에서 지키는 것(CRD, values, 컨트롤러 인자, 메트릭, 어노테이션), 업그레이드 절차를 문서로 정한다.
+- [ ] **V1.6 실기 확인과 RC** — 아직 보지 못한 경로 가운데 1.0 이 약속하는 것을 확인한다: 밖에서 끈 노드(`NodeLost`), 손으로 켠 노드(`Adopted`), wol-agent 다운과 토큰 불일치, V1.2 의 복구. 그다음 `1.0.0-rc.1` 을 배포해 두 주 동안 문제없이 도는지 본다.
+
+**1.0 에 넣지 않는 것**: 아래 Phase 2, 3 의 나머지. 모두 필드나 enum 값을 더하는 일이라 1.x 에서 호환성을 깨지 않고 넣을 수 있다.
+
+- IPMI, Redfish, hard-cut: 확인할 BMC 장비가 없다. 확인하지 못한 전원 제어를 1.0 의 약속에 넣지 않는다.
+- 묶음 스케줄링, `WhenUnderutilized`: 최적화다. 지금은 노드를 하나씩 깨워 느릴 뿐, `maxNodes` 안에서 파드는 모두 받는다.
+- 대시보드, dry-run: 있으면 편하지만 없어도 기준 셋을 지킨다.
+
+---
+
 ## Phase 2 — 운영성
 
 - [ ] 배치 스케줄링 + bin-packing (여러 pending 파드 → 최소 노드 집합)
@@ -423,11 +450,8 @@
 - [ ] **IPMI provider** (full bidirectional: PowerOn / PowerOff / PowerStatus)
   - [ ] BMC provider 를 넣기 전에 Booting 중 `PowerOn` 재전송을 마지막 전송 시각 기준으로 제한한다. 지금은 reconcile 마다 보내 wake 한 번에 4~6번 나가고, 호출이 초 단위인 BMC 에서는 worker 하나가 막혀 다른 Machine 의 reconcile 이 늦어진다. 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정). 전송 시각을 `status` 에만 적으면 부족하다: 두 번째 reconcile 이 첫 번째 직후에 시작하면 캐시에 그 값이 아직 없다.
 - [ ] Prometheus / Grafana 샘플 대시보드
-- [ ] CRD validation webhook (capacity 음수, 충돌 selector, 잘못된 provider config 등)
-- [ ] 부트 실패 retry / backoff 정책
 - [ ] Dry-run 모드 (PowerOn/Off 호출 로깅만)
 - [ ] `provider.PowerOff` 활성화 — 무응답 노드 hard-cut fallback
-- [ ] `Machine` CRD rename 검토 (`PhysicalMachine` 등, Cluster API 충돌 회피)
 
 ---
 
@@ -437,7 +461,6 @@
 - [ ] **Script provider** (escape hatch — 사용자 정의 셸 스크립트)
 - [ ] 노드 OS 업데이트 윈도우 (꺼진 노드를 주기적으로 깨워 패치 적용 후 재차단)
 - [ ] Multi-cluster 지원 (선택)
-- [ ] e2e 테스트 자동화 (kind + 가상 노드)
 - [ ] 다중 서브넷 wol-agent 라우팅 (`Machine.spec.power.wol.subnet`)
 
 ---
@@ -450,4 +473,5 @@
 - **상태 머신 source of truth** 는 `Machine.status` (CRD-driven choreography). 컨트롤러 ↔ shutdown-agent 사이 직접 RPC 없음.
 - **Phase 1 끄기 경로**는 항상 `shutdown-agent` — `provider.PowerOff` 는 Phase 2 의 hard-cut fallback 용으로 인터페이스에만 자리.
 - **알려진 한계 — 노드 WoL (ONP Non-Goal)**: 검증 환경의 일부 NIC(Realtek RTL8125B)은 장시간 종료 후 WoL 매직 패킷에 응답하지 않는다. 정밀 진단(2026-06-15) 결과 노드 측 설정은 정상(WoL 무장 `g`, ASPM/EEE off, PCI·ACPI wakeup enabled, PME D3cold) — 원인은 장시간 S5 에서 이더넷 링크가 끊기는 것으로, **스위치 포트의 green-ethernet/EEE 가 1순위 의심**(이전 ErP 가설은 short-off 성공으로 폐기). ONP 송신/인증/boot-timeout 은 정상이며 불응답 시 `Failed` 로 안전 처리. 근본 해결은 스위치 EEE off 또는 독립 전원 경로(Intel NIC / Phase 2 IPMI provider).
+- **e2e 자동화는 두지 않는다** (2026-12-23): kind 와 envtest 는 이 저장소에 무겁다. 전원 사이클 전체와 차트 권한은 외부를 모킹한 `TestPowerCycle` 이 보고, 실제 API 서버와 하드웨어는 배포 뒤 실기로 확인한다.
 - **디자인 doc 권위 출처**: <https://www.industrialempathy.com/posts/design-docs-at-google/>
