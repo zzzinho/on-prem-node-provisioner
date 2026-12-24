@@ -21,6 +21,9 @@ func runSpecCases(t *testing.T, file, kind string, cases []specCase) {
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("rejected paths = %v, want %v", got, tc.want)
 			}
+			if got, want := scriptRejects(t, kind, manifest(kind, tc.spec)), len(tc.want) > 0; got != want {
+				t.Errorf("check-existing-objects.sh reports a violation = %v, the CRD = %v", got, want)
+			}
 		})
 	}
 }
