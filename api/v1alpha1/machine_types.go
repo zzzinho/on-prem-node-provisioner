@@ -13,14 +13,23 @@ type MachineSpec struct {
 	// without a schema change. It is immutable: every state the
 	// controller and the shutdown-agent act on (a drain, a power-off) is tied to
 	// this node, so retargeting a Machine mid-lifecycle would power off a node that
-	// was never drained. Point a Machine at another node by recreating it.
+	// was never drained. Point a Machine at another node by recreating it. It must
+	// not be empty: every reconcile reads the backing Node by this name.
 	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="nodeName is immutable"
 	NodeName string `json:"nodeName"`
 
 	// Capacity is the node's resource capacity used for fit checks while the
 	// node is powered off. It is the source of truth precisely because the
-	// kubelet-reported Node.Status.Capacity is stale or empty when off.
+	// kubelet-reported Node.Status.Capacity is stale or empty when off. A quantity
+	// must not be negative. At most 64 resources may be listed: the negativity
+	// rule loops over them, and the API server rejects a CRD whose looping rule
+	// has no bound on its cost. A node declares a handful (cpu, memory, pods,
+	// hugepages, a few devices), so 64 leaves room.
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule="self.all(k, type(self[k]) == int ? self[k] >= 0 : !self[k].startsWith('-'))",message="a capacity quantity must not be negative"
 	// +optional
 	Capacity corev1.ResourceList `json:"capacity,omitempty"`
 
@@ -42,6 +51,10 @@ type MachineSpec struct {
 // Exactly one provider-specific block is expected to be set for the selected
 // Provider; adding a new provider means adding a new field, not editing the
 // existing ones.
+//
+// Each provider contributes one XValidation line requiring its block, so a new
+// provider adds a line here and leaves the existing ones alone.
+// +kubebuilder:validation:XValidation:rule="self.provider != 'wol' || has(self.wol)",message="power.wol is required when provider is wol",fieldPath=".wol"
 type PowerSpec struct {
 	// Provider names the power-on mechanism. Only wol is supported.
 	// +kubebuilder:validation:Required
@@ -56,13 +69,17 @@ type PowerSpec struct {
 // WoLConfig configures the Wake-on-LAN power-on path.
 type WoLConfig struct {
 	// MacAddress is the target NIC's MAC, e.g. "aa:bb:cc:dd:ee:ff" — six octets,
-	// ':' or '-' separated, the only form a magic packet can carry.
+	// all separated by ':' or all by '-'. A mix of the two is rejected, as the
+	// agent's parser does.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Pattern=`^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$`
+	// +kubebuilder:validation:Pattern=`^(([0-9A-Fa-f]{2}:){5}|([0-9A-Fa-f]{2}-){5})[0-9A-Fa-f]{2}$`
 	MacAddress string `json:"macAddress"`
 
-	// BroadcastAddress is the L2 broadcast destination for the magic packet.
-	// When empty the controller falls back to 255.255.255.255.
+	// BroadcastAddress is the L2 broadcast destination for the magic packet: an
+	// IPv4 address such as "192.168.1.255", optionally with a UDP port
+	// ("192.168.1.255:7", 1-65535; the default port is 9). When empty the agent falls back
+	// to 255.255.255.255. IPv6 and host names are not accepted.
+	// +kubebuilder:validation:Pattern=`^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)?$`
 	// +optional
 	BroadcastAddress string `json:"broadcastAddress,omitempty"`
 }
