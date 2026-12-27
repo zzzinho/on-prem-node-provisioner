@@ -18,15 +18,7 @@
 
 ## 재현 방법
 
-1. worker-1 Ready 에 보호 파드 배치(03 과 동일):
-
-   ```bash
-   kubectl run guarded --image=nginx --restart=Never \
-     --overrides='{"metadata":{"annotations":{"onp.zzzinho.github.io/do-not-disrupt":"true"}},
-       "spec":{"nodeName":"worker-1","tolerations":[{"operator":"Exists"}],
-       "containers":[{"name":"guarded","image":"nginx",
-       "resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}]}}'
-   ```
+1. worker-1 이 Ready 일 때 [03 의 1](03-do-not-disrupt-pod.md#재현-방법)과 같은 Deployment `guarded` 를 만든다. `nodeName` 이나 모든 taint 를 견디는 toleration(`operator: Exists`)은 쓰지 않는다. evict 된 자리에 만들어진 새 파드가 cordon 된 worker-1 로 돌아와 노드가 비지 않는다.
 
 2. 풀에 `force=true` 설정:
 
@@ -40,14 +32,15 @@
    ```bash
    kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true --overwrite
    kubectl get machine worker-1 -w          # Draining -> ShuttingDown -> Off
-   kubectl get pod guarded -w               # Running -> 사라짐(evicted)
+   kubectl get pod -l app=guarded -o wide -w   # worker-1 에서 사라지고 다른 노드에 새로 뜬다
    kubectl get events --field-selector involvedObject.name=worker-1 | grep -E 'Draining|PoweringOff'
    ```
 
-4. 검증 후 원복:
+4. 검증 후 원복. 새 `guarded` 파드가 다른 노드에 뜨지 못하고 Pending 이면 ONP 가 그 파드를 위해 worker-1 을 다시 깨울 수 있다. 정상 동작이다.
 
    ```bash
    kubectl patch nodepool demo --type merge -p '{"spec":{"drain":{"force":false}}}'
+   kubectl delete deployment guarded
    ```
 
 > 이 테스트는 **의도적으로** 보호 파드를 내린다. force 의 반대(보호 유지)는 03 에서 확인한다.

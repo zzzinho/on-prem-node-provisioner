@@ -22,36 +22,28 @@ Images:
 
      kubectl label ns {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=privileged
 
-2) Register a Machine for each WAKEABLE physical node. The Machine is cluster-
-   scoped; capacity is the source of truth for fit checks while the node is off:
+2) Create a NodePool and a Machine for each node ONP powers on and off:
 
-     apiVersion: onp.zzzinho.github.io/v1alpha1
-     kind: Machine
-     metadata:
-       name: worker-1
-     spec:
-       nodeName: worker-1
-       power:
-         provider: wol
-         wol:
-           macAddress: "aa:bb:cc:dd:ee:ff"
-           # broadcastAddress: 192.168.1.255   # optional; defaults to 255.255.255.255
-       capacity:
-         cpu: "8"
-         memory: 32Gi
+     {{ .Chart.Home }}#readme
 
-3) Trigger a manual wake with the annotation:
+   WARNING: ONP also powers off nodes it did not wake. Once a node has a Machine
+   in a pool with disruption.consolidateAfter set, ONP powers it off when it is
+   empty. Leave consolidateAfter out until you have seen the node come back by
+   Wake-on-LAN.
 
-     kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true
+3) Try it. First check that the node wakes by Wake-on-LAN at all (step 1 of the
+   README's quick start): if it does not, someone has to power it on by hand.
+   Then power it off. ONP evicts its pods first, and their emptyDir data is lost:
 
-   Follow the lifecycle:
+     kubectl annotate machine <name> onp.zzzinho.github.io/drain-now=true
+     kubectl get machines -w
 
-     kubectl get machines
-     kubectl describe machine worker-1
+   Only after the Machine is Off, wake it again:
 
-Notes:
-- The wol-agent runs hostNetwork on always-on nodes because Wake-on-LAN magic
-  packets are L2 broadcasts and must originate on the target node's segment.
-- The wol-agent holds NO Kubernetes API permissions by design.
-- `helm upgrade` does NOT update CRDs in crds/; after upgrading the chart, apply
-  them yourself: kubectl apply -f charts/onp/crds/
+     kubectl annotate machine <name> onp.zzzinho.github.io/wake-now=true
+     kubectl describe machine <name>
+
+Upgrading: `helm upgrade` does NOT update the CRDs. Apply those of the new chart
+version before you upgrade the release:
+
+     helm show crds <chart> --version <version> | kubectl apply -f -
