@@ -18,8 +18,9 @@ Thank you for your interest in ONP. This document explains how to build and test
 ## Development environment
 
 - Go: the version in the `go` directive of [`go.mod`](go.mod)
+- `make`, `bash`, and `jq` (`make test` runs `scripts/check-existing-objects.sh`)
 - Helm 3 or later (for `helm lint`)
-- Docker buildx (only if you build the images yourself)
+- Docker buildx (only if you build the images). To build for arm64 and amd64 together, you also need QEMU to run the other architecture. Docker Desktop includes it.
 
 You do not install `controller-gen` separately, because the `tool` directive in `go.mod` pins it. `make manifests` and `make generate` run it with `go tool controller-gen`.
 
@@ -38,9 +39,14 @@ The unit tests use controller-runtime's fake client, so they need no cluster and
 gofmt -l ./api ./cmd ./internal   # must print nothing
 go test -race ./...
 helm lint charts/onp
+./scripts/check-event-reasons.sh   # the Event list in the README matches the code
 ```
 
-CI also runs `govulncheck` and checks that the three images build for linux/amd64 and linux/arm64, without pushing them. To check the builds on your machine, run `make docker-check`.
+CI also runs `govulncheck` and checks that the three images build for linux/amd64 and linux/arm64, without pushing them. To run the same check as CI on your machine, set `PLATFORM`. The default is only `linux/amd64`.
+
+```bash
+make docker-check PLATFORM=linux/amd64,linux/arm64
+```
 
 ## Generated files
 
@@ -82,7 +88,9 @@ For tests that need real hardware (WoL wake, power-off), see the scenarios in [`
 
 A maintainer follows these steps.
 
-1. Open a PR that raises `version` and `appVersion` in `charts/onp/Chart.yaml` to the same new version, and merge it into `main`.
+1. Open a PR that raises the version, and merge it into `main`. Change the following places.
+   - `version` and `appVersion` in `charts/onp/Chart.yaml`. The two values must be the same.
+   - `--version` in the install command of `README.md` and `README.en.md`, and the tested scope in "Project status"
 2. Create the tag `v<version>` on the merged commit and push it.
 
    ```bash

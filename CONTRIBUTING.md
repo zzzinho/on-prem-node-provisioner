@@ -18,8 +18,9 @@ ONP 에 관심을 가져 주셔서 고맙습니다. 이 문서는 코드를 빌�
 ## 개발 환경
 
 - Go: [`go.mod`](go.mod) 의 `go` 지시어 버전
+- `make`, `bash`, `jq` (`make test` 가 `scripts/check-existing-objects.sh` 를 실행합니다)
 - Helm 3 이상 (`helm lint` 용)
-- Docker buildx (이미지를 직접 빌드할 때만)
+- Docker buildx (이미지를 빌드할 때만). arm64 와 amd64 를 함께 빌드하려면 다른 아키텍처를 실행할 QEMU 도 필요합니다. Docker Desktop 에는 들어 있습니다.
 
 `controller-gen` 은 `go.mod` 의 `tool` 지시어로 고정돼 있어 따로 설치하지 않습니다. `make manifests`·`make generate` 가 `go tool controller-gen` 으로 실행합니다.
 
@@ -38,9 +39,14 @@ make fmt        # gofmt -w .
 gofmt -l ./api ./cmd ./internal   # 출력이 없어야 합니다
 go test -race ./...
 helm lint charts/onp
+./scripts/check-event-reasons.sh   # README 의 Event 목록이 코드와 같은지
 ```
 
-CI 는 이 밖에 `govulncheck` 를 돌리고, 이미지 셋이 linux/amd64 와 linux/arm64 로 빌드되는지 확인합니다(올리지 않습니다). 로컬에서는 `make docker-check` 로 확인합니다.
+CI 는 이 밖에 `govulncheck` 를 돌리고, 이미지 셋이 linux/amd64 와 linux/arm64 로 빌드되는지 확인합니다(올리지 않습니다). 로컬에서 CI 와 같게 확인하려면 `PLATFORM` 을 줍니다. 기본값은 `linux/amd64` 하나입니다.
+
+```bash
+make docker-check PLATFORM=linux/amd64,linux/arm64
+```
 
 ## 생성물
 
@@ -82,7 +88,9 @@ make manifests  # config/crd/bases, charts/onp/crds, config/rbac/role.yaml
 
 메인테이너가 하는 절차입니다.
 
-1. `charts/onp/Chart.yaml` 의 `version` 과 `appVersion` 을 같은 새 버전으로 올리는 PR 을 만들어 `main` 에 머지합니다.
+1. 새 버전으로 올리는 PR 을 만들어 `main` 에 머지합니다. 고칠 곳은 다음과 같습니다.
+   - `charts/onp/Chart.yaml` 의 `version` 과 `appVersion`. 두 값은 같아야 합니다.
+   - `README.md` 와 `README.en.md` 의 설치 명령에 있는 `--version`, "프로젝트 상태" 의 확인 범위
 2. 머지된 커밋에 `v<버전>` 태그를 만들어 push 합니다.
 
    ```bash
