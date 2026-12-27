@@ -528,7 +528,7 @@ func TestFailingMachineHoldsSlotAtEveryWrite(t *testing.T) {
 				pool := gpuPoolWithGuards(int32Ptr(1), nil, nil)
 				pool.Spec.Template.Labels = map[string]string{label: "gpu"}
 				// idle is the smaller one, so scale-up prefers it the moment the slot is free.
-				f := newCapFixture(t, pool, pendingPod("1", "1Gi", true), wakingMachine("failing"), tt.node,
+				f := newCapFixture(t, pool, pendingPod("1", "1Gi", true), wakingMachine("failing"), tt.node.DeepCopy(),
 					scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "2", "4Gi", v1alpha1.MachineStateOff), notReadyNode("idle"))
 				tt.before(t, f)
 				writes := map[string]int{}

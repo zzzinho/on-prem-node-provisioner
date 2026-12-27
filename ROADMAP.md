@@ -24,7 +24,7 @@
 - 컨트롤러/agent 는 컨트롤 플레인 노드(항상 켜짐)에 호스팅 — toleration 명시
 - `/metrics` 노출만 제공, Prometheus 설치는 사용자 몫
 - `Machine.name` = `Node.name` (Phase 1 단순화)
-- Drain 기본값: `force: false` — timeout 시 멈춤 + Failed 전이
+- Drain 기본값: `force: false` — timeout 시 멈춤 + Ready 로 복귀
 - Leader election: `coordination.k8s.io/Lease`
 
 ---

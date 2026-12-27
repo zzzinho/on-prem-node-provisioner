@@ -53,7 +53,7 @@ stateDiagram-v2
   Off --> Booting: wake (pending 파드 또는 onp.io/wake-now)
   Booting --> Ready: Node Ready
   Off --> Ready: Node 가 이미 Ready (adopt)
-  Off --> Failed: 전원 켜기가 계속 실패
+  Off --> Failed: 전원 켜기가 계속 실패 / template 거절
   Booting --> Failed: boot timeout / template 거절
   Ready --> Draining: 빈 노드 (또는 onp.io/drain-now)
   Ready --> Off: 외부 요인으로 NotReady (node-loss grace 뒤)
