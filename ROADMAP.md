@@ -420,11 +420,12 @@
 
 **목적**: 개인 클러스터의 물리 노드를 필요할 때 켜고, 필요 없으면 끈다. 0.8.6 이 이미 한다. 1.0 은 여기에 둘만 더하고 기능 개발을 멈춘다. 그 뒤에는 쓰면서 불편한 것만 고친다.
 
-- [ ] **V1.1 CRD 검증** — 나중에 실패할 값을 `kubectl apply` 에서 거부한다: 형식이 틀린 기간, `wol` 블록이 없는 `provider: wol`, 음수 capacity, `minNodes > maxNodes` 등. CRD 스키마와 CEL 로 하고 webhook 은 두지 않는다. 풀 selector 겹침처럼 두 객체를 함께 봐야 하는 것은 지금처럼 Event 로 알린다.
-- [ ] **V1.2 `Failed` 복구** — 지금은 `kubectl patch --subresource=status` 로만 벗어난다.
-  - [ ] 늦게라도 Ready 가 된 노드는 컨트롤러가 `Ready` 로 편입한다.
-  - [ ] drain 이 제한 시간 안에 끝나지 않은 노드는 `Failed` 로 보내지 않고 `Ready` 로 돌린다.
-  - [ ] 나머지 실패는 운영자가 `onp.io/wake-now` 로 다시 시작한다. 끄기를 확인하지 못한 노드는 켜져 있을 수 있어 자동으로 풀지 않는다.
+- [x] **V1.1 CRD 검증** (0.9.0) — 나중에 실패할 값을 `kubectl apply` 에서 거부한다: 형식이 틀린 기간, `wol` 블록이 없는 `provider: wol`, 음수 capacity, `minNodes > maxNodes` 등. CRD 스키마와 CEL 로 하고 webhook 은 두지 않는다. 풀 selector 겹침처럼 두 객체를 함께 봐야 하는 것은 지금처럼 Event 로 알린다.
+- [x] **V1.2 `Failed` 복구** (0.9.0) — 0.8.6 까지는 `kubectl patch --subresource=status` 로만 벗어났다.
+  - [x] 늦게라도 Ready 가 된 노드는 컨트롤러가 `Ready` 로 편입한다.
+  - [x] drain 이 제한 시간 안에 끝나지 않은 노드는 `Failed` 로 보내지 않고 `Ready` 로 돌린다.
+  - [x] 나머지 실패는 운영자가 `onp.io/wake-now` 로 다시 시작한다. 끄기를 확인하지 못한 노드는 켜져 있을 수 있어 자동으로 풀지 않는다.
+- [ ] **실기 확인** — 0.9.0 을 배포해 며칠 쓰고, 문제가 없으면 1.0.0 으로 올린다. 위 둘은 지금 모킹한 테스트로만 확인했다.
 
 **남에게 배포하기로 하면 할 것** (지금은 하지 않는다): `onp.io/v1` API 와 `Machine` 이름 결정(Cluster API 와 겹친다), 공개 이미지·차트와 릴리스 노트, 1.x 호환성 약속 문서, RC 기간. 다른 사용자가 없으면 필요하지 않다.
 
