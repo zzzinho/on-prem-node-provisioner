@@ -21,7 +21,7 @@ On-prem, that premise breaks. A physical node is **not a resource you create and
 1. When a workload arrives, **which node should be woken?**
 2. When a node is empty, **when and how can it be powered off safely?**
 
-"Creating" a node, meaning OS installation, image baking, and cluster join, is not ONP's concern. ONP assumes that the operator has already done that once.
+"Creating" a node, meaning OS installation, image baking, and cluster join, is not ONP's concern. ONP assumes that the cluster operator has already done that once. (In this document, "operator" means the person who runs the cluster, not a Kubernetes operator.)
 
 ### Existing Solutions
 
@@ -106,7 +106,7 @@ ONP is split into **three components**. A single binary was an option, but two p
 
 #### Components
 
-- **`onp-controller`**: a Deployment with leader election (one active replica). It runs on a control plane node (`node-role.kubernetes.io/control-plane` toleration). All reconciliation logic lives here: watching `NodePool` / `Machine`, watching pending Pods, fit simulation (which Machine, if woken, would let this Pod schedule), drain orchestration, and state machine transitions. It does not perform side effects on the outside world (power on/off) itself. It delegates them to the two agents.
+- **`onp-controller`**: a Deployment with one replica by default (to run more, turn on leader election). It runs on always-on nodes (`onp.io/always-on=true` nodeSelector). All reconciliation logic lives here: watching `NodePool` / `Machine`, watching pending Pods, fit simulation (which Machine, if woken, would let this Pod schedule), drain orchestration, and state machine transitions. It does not perform side effects on the outside world (power on/off) itself. It delegates them to the two agents.
 
 - **`onp-wol-agent`**: a DaemonSet with `hostNetwork: true`. It runs **only on always-on nodes (the control plane or equivalent nodes)**, restricted by a nodeSelector. The controller sends it an HTTP/JSON request, "send a magic packet to this MAC address", and the agent sends the packet as an L2 broadcast from the host network interface. It holds no state. It only turns the request it receives into a packet. (This is a single one-shot request, so standard library HTTP is enough and gRPC is not needed. That avoids the protoc toolchain and extra dependencies. The transport is hidden inside the `PowerProvider` implementation and can be replaced later.)
 
@@ -129,7 +129,7 @@ flowchart LR
     Pod[Pending Pod]
 
     subgraph CP["Control plane node (always on)"]
-        Ctrl["onp-controller<br/>(Deployment, leader-elected)"]
+        Ctrl["onp-controller<br/>(Deployment)"]
         WoL["onp-wol-agent<br/>(DaemonSet, hostNetwork)"]
     end
 
@@ -163,7 +163,7 @@ ONP introduces two CRDs: `NodePool` (policy) and `Machine` (the identity and pow
 apiVersion: onp.io/v1alpha1
 kind: NodePool
 spec:
-  minNodes: 1                       # minimum number of nodes that must stay on (floor)
+  minNodes: 1                       # scale-down floor (ONP does not wake nodes to reach it)
   maxNodes: 8                       # maximum number of nodes that may be awake (ceiling)
 
   machineSelector:                  # groups the Machines that belong to this pool by label
@@ -519,4 +519,4 @@ Phase 1 assumes a **single subnet**. The wol-agent DaemonSet instance covers onl
 
 ### Leader Election
 
-The controller uses a standard `coordination.k8s.io/Lease` to guarantee a single active replica. If two replicas reconciled at the same time, they could issue contradictory power commands for the same Machine. We rule out this risk from the start. Operators can run 2 to 3 replicas to shorten failover, but only one is ever active.
+If two replicas reconciled at the same time, they could issue contradictory power commands for the same Machine, so only one is ever active. The default is one replica with the `Recreate` strategy. To shorten failover, run 2 to 3 replicas and set `controller.leaderElect: true`. A standard `coordination.k8s.io/Lease` then keeps one of them active. The chart refuses to render more than one replica without leader election.

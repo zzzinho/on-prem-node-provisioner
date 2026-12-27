@@ -153,7 +153,7 @@ kind: NodePool
 metadata:
   name: edge
 spec:
-  minNodes: 0                    # 항상 켜 둘 하한
+  minNodes: 0                    # scale-down 하한 (이 수를 채우려고 켜지는 않음)
   maxNodes: 5                    # 켤 수 있는 상한 (생략 시 무제한)
   machineSelector:
     matchLabels: { onp.io/pool: edge }

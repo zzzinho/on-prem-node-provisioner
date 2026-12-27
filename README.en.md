@@ -80,7 +80,7 @@ The fit check is a simulation, and kube-scheduler makes the actual placement. Th
 
 ### Scale-down
 
-1. When a `Ready` node has no Pods other than DaemonSet and static Pods, the controller checks that it stays empty for `consolidateAfter`. A node that became Ready less than 2 minutes ago and a node whose Node is NotReady are not candidates.
+1. When a `Ready` node has no Pods other than DaemonSet and static Pods, the controller checks that it stays empty for `consolidateAfter`. A node that became Ready less than 2 minutes ago and a Machine whose Node is NotReady are not candidates.
 2. The controller checks `minNodes`, `maxConcurrent`, `cooldown.scaleDown`, and `onp.io/do-not-disrupt`.
 3. It cordons the node and removes the remaining Pods through the Eviction API (`Draining`).
 4. It moves the Machine to `ShuttingDown`, and the shutdown-agent powers off the host. When the Node becomes NotReady, the Machine is `Off`.
@@ -153,7 +153,7 @@ kind: NodePool
 metadata:
   name: edge
 spec:
-  minNodes: 0                    # nodes to keep powered on at minimum
+  minNodes: 0                    # scale-down floor (ONP does not wake nodes to reach it)
   maxNodes: 5                    # nodes that may be powered on at most (unlimited if omitted)
   machineSelector:
     matchLabels: { onp.io/pool: edge }
@@ -250,7 +250,7 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | Image path. An empty tag means the chart's `appVersion`. |
 | `controller.bootTimeout` | `10m` | If a woken node is not Ready within this time, its Machine moves to `Failed`. Until then, ONP keeps resending the wake. The node may still come up late, so the Machine keeps its `maxNodes` slot for another `bootTimeout` after `Failed`, then releases it. |
 | `controller.powerOnRetryTimeout` | `30m` | If the power-on request itself keeps failing for this long (the wol-agent is down or the token does not match, for example), the Machine moves to `Failed`. Until then, ONP retries every 15 seconds. The last request may have reached the node, so the Machine keeps its `maxNodes` slot for `bootTimeout` after `Failed`, then releases it. The controller does not start if this value is 0 or less. |
-| `controller.shutdownTimeout` | `5m` | If a powered-off node is not NotReady within this time, its Machine moves to `Failed`. While the Node is Ready, ONP does not try to power it off again and waits for a person to act. If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`, and wakes it again if there is a pending Pod. |
+| `controller.shutdownTimeout` | `5m` | If a node that ONP told to power off does not become NotReady within this time, its Machine moves to `Failed`. While the Node is Ready, ONP does not try to power it off again and waits for a person to act. If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`, and wakes it again if there is a pending Pod. |
 | `controller.nodeLossGracePeriod` | `1m` | If the Node of a Ready node stays NotReady for this long, ONP treats the Machine as `Off` so that it can be woken again. The same applies to a node that becomes NotReady after its Machine moved to `Failed` with `ShutdownTimeout` or `TemplateRejected`. |
 | `controller.replicas` / `controller.leaderElect` | `1` / `false` | To run more than one replica, also set `leaderElect: true`. |
 | `wolAgent.auth.enabled` | `true` | Bearer token authentication between the controller and the wol-agent. The chart creates the token Secret and keeps it across upgrades. |
@@ -356,7 +356,7 @@ Some Events report a condition that the controller finds again on every check (`
 
   If you set `onp.io/drain-now` on a `Failed` Machine, ONP records a `DrainRefused` Event and removes the annotation.
 
-  A Machine that moved to `Failed` with `BootTimeout` or `PowerOnTimeout` keeps its `maxNodes` slot only for `bootTimeout`. If the node comes up after that, even because you powered it on by hand, it and other Machines woken in the meantime can exceed `maxNodes` together. ONP does not power off a node because the pool is over the limit. Check how many nodes in the pool are on before you power on a node by hand or set `wake-now`.
+  A Machine that moved to `Failed` with `BootTimeout` or `PowerOnTimeout` keeps its `maxNodes` slot only for `bootTimeout`. If the node comes up after that, even because you powered it on by hand, it and other Machines woken in the meantime can exceed `maxNodes` together. ONP never powers off a node merely because the pool is over the limit. Check how many nodes in the pool are on before you power on a node by hand or set `wake-now`.
 - **You see a `DrainTimeout` Event**: the drain did not finish within `drain.timeoutSeconds`, so ONP did not power off the node and returned the Machine to `Ready`. Check whether a PodDisruptionBudget or a Pod with `onp.io/do-not-disrupt` blocks the drain. Automatic scale-down does not choose this node again while that Pod remains.
 
 - **New CRD fields do not appear after an upgrade**: see [Upgrading](#upgrading). If the output of `kubectl explain` is out of date, delete `~/.kube/cache` and check again.
