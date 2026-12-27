@@ -297,7 +297,9 @@ sequenceDiagram
     Ctrl->>API: Machine.status.state = Draining
     Ctrl->>API: cordon Node
     Ctrl->>Ctrl: drain 시작부터 한 폴링(10초) 대기 (scheduler 가 cordon 을 반영하도록, 미리 cordon 된 노드도)
-    Ctrl->>API: Eviction API (PDB 존중)
+    opt 운영자가 요청한 drain (drain-now=true)
+        Ctrl->>API: Eviction API (PDB 존중)
+    end
 
     alt drain 완료
         Ctrl->>API: 노드의 파드 재확인 (캐시 우회)
@@ -312,6 +314,9 @@ sequenceDiagram
             Ctrl->>API: delete Node (UID·resourceVersion precondition)
             API-->>API: PodGC 가 남은 DaemonSet 파드 정리
         end
+    else 자동 scale-down 인데 노드에 파드가 보임
+        Ctrl->>API: uncordon Node (ONP 가 건 cordon 만)
+        Ctrl->>API: Machine.status.state = Ready + ScaleDownAborted Event
     else drain timeout (force=false 기본)
         Ctrl->>API: uncordon Node (ONP 가 건 cordon 만)
         Ctrl->>API: Machine.status.state = Ready + Event
@@ -322,7 +327,9 @@ sequenceDiagram
 
 **CRD를 상태 머신의 source of truth로.** 대안은 컨트롤러 ↔ shutdown-agent 사이의 직접 RPC(예: 컨트롤러가 agent에게 "이제 꺼" 호출)였다. RPC choreography는 한 흐름을 코드 한 곳에서 따라가기 쉽다는 장점이 있지만, 컨트롤러가 재시작되면 in-flight 호출의 상태가 휘발된다. CRD 기반은 컨트롤러가 언제 죽었다 깨어나도 `Machine.status` 만 보고 같은 자리에서 reconcile 을 이어갈 수 있다 (idempotent). shutdown-agent와의 통신을 별도 채널 없이 watch 하나로 끝낼 수 있다는 부수 효과도 크다. **비용**: CRD update 한 번 더 들어가는 latency, 그리고 상태 전이가 코드 한 줄이 아니라 reconcile 두 번에 걸쳐 일어나 인과 추적이 살짝 간접적이라는 점.
 
-**Drain 실패의 기본 동작.** 세 선택지가 있었다: (a) force 로 밀어버린다, (b) 멈춘다, (c) 설정 가능하게 둔다. (c)를 골랐고 기본값은 (b). 디자인 doc의 Non-Goals에 적은 원칙 — "조용히 데이터를 잃는 기본값은 만들지 않는다" — 의 직접 적용이다. force 는 NodePool 단위 `drain.force: true` 로 명시적 opt-in 해야 켜진다. 멈춘 drain 은 `Ready` 로 되돌린다. 아무것도 끄지 않았고 노드는 계속 파드를 돌리므로 모호한 것이 없다(0.8.6 까지는 `Failed` 로 옮겨 사람이 풀어야 했다). 이 결정의 비용은 노드가 켜진 채로 남는다는 점이고, 운영자는 `DrainTimeout` Event 와 메트릭을 보고 막는 파드를 정리한다. 막는 파드가 남아 있으면 노드가 비지 않으므로 자동 scale-down 은 같은 drain 을 되풀이하지 않는다. 다만 빈 노드의 drain 이 다른 이유로(예: admission webhook 이 cordon 을 거부) 계속 시간 초과하면 `consolidateAfter` 와 `cooldown.scaleDown` 간격으로 되풀이된다.
+**Drain 실패의 기본 동작.** 세 선택지가 있었다: (a) force 로 밀어버린다, (b) 멈춘다, (c) 설정 가능하게 둔다. (c)를 골랐고 기본값은 (b). 디자인 doc의 Non-Goals에 적은 원칙 — "조용히 데이터를 잃는 기본값은 만들지 않는다" — 의 직접 적용이다. force 는 NodePool 단위 `drain.force: true` 로 명시적 opt-in 해야 켜진다. 멈춘 drain 은 `Ready` 로 되돌린다. 아무것도 끄지 않았고 노드는 계속 파드를 돌리므로 모호한 것이 없다(0.8.6 까지는 `Failed` 로 옮겨 사람이 풀어야 했다). 이 결정의 비용은 노드가 켜진 채로 남는다는 점이고, 운영자는 `DrainTimeout` Event 와 메트릭을 보고 막는 파드를 정리한다. 막는 파드가 남아 있으면 노드가 비지 않으므로 자동 scale-down 은 같은 drain 을 되풀이하지 않는다. 다만 빈 노드에 cordon 을 걸지 못하면(예: admission webhook 이 거부) 자동 scale-down 은 10초 뒤 `ScaleDownAborted` 로 멈추고, `consolidateAfter` 와 `cooldown.scaleDown` 간격으로 되풀이된다.
+
+**자동 scale-down 은 evict 하지 않는다.** `WhenEmpty` 는 빈 노드만 끈다는 약속이다. 빈 노드를 고른 뒤 cordon 이 스케줄러에 반영되기까지 파드가 붙을 수 있는데, 0.9.0 까지는 이 drain 이 수동 drain 과 구분되지 않아 그 파드를 evict 하고 노드를 껐다. 이제 자동으로 시작한 drain 은 workload 파드가 보이면 cordon 을 풀고 `Ready` 로 돌아간다. 빈 노드 타이머도 지우므로 다시 `consolidateAfter` 동안 비어 있어야 끈다. drain timeout 이나 실패 메트릭으로는 세지 않는다. 누가 요청했는지는 두 자리에 남는다. `Ready` 에서는 `onp.io/drain-now` 의 값(운영자는 `true`, ONP 는 `when-empty`)이고, `Draining` 에서는 `DrainSucceeded` condition(status `Unknown`)의 reason(`RequestedByOperator`, `RequestedByScaleDown`)이다. reason 은 `Draining` 전이와 같은 쓰기에 들어가므로 컨트롤러가 어느 쓰기 사이에서 재시작해도 남는다. evict 는 `RequestedByOperator` 일 때만 하고, 기록이 없으면 하지 않는다. 0.9.0 이 시작한 drain 이 그렇다. 진행 중인 자동 drain 에 운영자가 `drain-now=true` 를 달면 reason 을 바꿔 운영자의 drain 으로 이어 간다. **대안**: 새 status 필드는 CRD 를 함께 갱신해야 하는데, Helm 은 CRD 를 갱신하지 않으므로 빠뜨리면 API 서버가 그 필드를 조용히 버려 수동 drain 이 evict 하지 못한다. 어노테이션을 drain 이 끝날 때까지 남겨 두는 방법은 0.9.0 이 미처 지우지 못한 `true` 와 운영자의 `true` 를 구분하지 못한다. **비용**: 컨트롤러가 자기가 쓴 condition 의 reason 을 읽어 판단한다. `Ready` condition 의 reason 도 이미 그렇게 쓴다(`PoweredOff`, `Failed` 의 이유).
 
 **꺼진 노드의 Node 객체: 남길까, 지울까 (0.8.0).** Phase 1 은 Node 를 NotReady 로 남겼다 — 같은 객체에 운영자 cordon·라벨·taint 가 붙어 있고, fit 이 그 사실을 읽을 수 있기 때문이다. 대신 꺼진 노드와 그 DaemonSet 파드가 `NotReady`·`Running` 으로 굳어 `kubectl` 에 남는다. EKS 노드 그룹처럼 "꺼지면 사라지는" 모습을 원하는 풀을 위해 NodePool `nodeRetention: Delete` 를 additive enum 으로 두고 기본은 `Retain` 으로 했다: Node 를 지우면 그 위의 운영자 신호가 함께 사라지므로, 조용히 잃는 기본값이 되지 않도록 opt-in 이다. 지우는 것은 **ONP 가 직접 끈 경우**(Ready reason `PoweredOff`)뿐이다. 외부 손실(`NodeLost`)로 Off 가 된 노드는 연결만 끊긴 채 켜져 있을 수 있는데, 그 Node 를 지우면 PodGC 가 아직 도는 파드를 강제 삭제해 다른 노드에 같은 파드가 뜨고(split-brain), 실행 중인 kubelet 은 지워진 Node 를 다시 만들지 않는다. 같은 이유로 `Failed` 인 Machine 의 Node 도, 거기서 `NodeLost` 로 Off 가 된 Node 도 지우지 않는다. ONP 가 끈 뒤라도 사람이 호스트를 다시 켰을 수 있다: 컨트롤러는 Off 확정 시각을 `status.powerOffTime` 에 남기고, 그 뒤에 만들어졌거나(재등록) 그 뒤의 kubelet heartbeat 가 있는 Node 는 지우지 않는다 — 막 등록돼 아직 Ready 가 아닌 Node 를 지우면 실행 중인 kubelet 이 다시 등록하지 않기 때문이다. 이 Node 는 곧 Ready 가 돼 adopt 되므로 경고하지 않는다. 기준을 condition 의 `lastTransitionTime` 이 아닌 별도 필드로 둔 것은, 그 값이 condition status 가 바뀔 때만 움직이기 때문이다. Off 확정은 Node NotReady 를 본 뒤라 kubelet 의 마지막 상태 갱신보다 늦다(실측: 마지막 heartbeat 뒤 약 40초에 node controller 가 Unknown 으로 바꿈). heartbeat 는 kubelet 시계, 기준은 컨트롤러 시계다. kubelet 시계가 빠르면 지우지 않는 쪽으로 틀린다. 느리면 반대다: 다시 켠 호스트의 새 heartbeat 가 기준보다 앞선 시각으로 찍혀, Ready 가 되기 전 몇 초 동안 그 Node 를 지울 수 있다. 시계가 꺼져 있던 시간보다 더 늦어야 생기므로 받아들인 위험으로 둔다. 운영자 신호(ONP 마커 없는 cordon, `do-not-disrupt`, `always-on`)가 있는 Node 는 지우지 않고 `NodeRetained` Event 로 알린다. 삭제는 `reconcileOff` 의 첫 단계, 전원 켜기보다 먼저 일어나고(켠 뒤라면 새 kubelet 이 쓰는 Node 를 지울 수 있다), 관찰한 객체만 지우도록 UID·resourceVersion precondition 을 단다. 스냅샷을 status 에 저장한 뒤에만 지우고, 삭제 자체가 실패하면 `NodeDeleteFailed` 로 알린 채 Node 를 남겨(= Retain) wake 를 막지 않는다. 다만 resourceVersion 충돌(Conflict)은 실패로 치지 않는다: node controller 가 Off 확정과 같은 순간 Node 를 NotReady 로 갱신해 실클러스터에서는 거의 매번 한 번 충돌하므로(0.8.0 실측), 경고 없이 1초 뒤 다시 판정·삭제한다(0.8.1). 이때도 같은 reconcile 의 wake 는 그대로 진행한다. 실측(2026-12-05, microk8s): Node 삭제 약 40초 뒤 PodGC 가 파드 정리, 약 4분 뒤 calico 가 IP 블록 회수, 부팅 때 kubelet 이 새 UID 로 재등록(wake 33초 그대로), NFD·GPU 라벨은 Ready 뒤 33~64초에 복원. **비용**: 운영자 소유 라벨을 Machine·template 에 옮겨 적어야 하고, 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않는다.
 
@@ -460,12 +467,14 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 스케일 다운은 데이터 손실 위험이 가장 큰 동작이다. 모든 안전장치는 한 자리에 모아둔다:
 
-- **PDB 존중**: Eviction API 를 사용 — `kubectl drain` 과 동일한 동작.
+- **자동 scale-down 은 evict 하지 않음**: 빈 노드만 끈다. 노드에 파드가 붙으면 멈추고 `Ready` 로 돌아간다(`ScaleDownAborted` Event). 파드를 evict 하는 것은 운영자가 `onp.io/drain-now=true` 로 요청한 drain 뿐이다.
+- **PDB 존중**: Eviction API 를 사용한다. PDB 와 컨트롤러 없는 파드를 다루는 방식은 `kubectl drain` 과 비슷하지만 같지는 않다. `kubectl drain` 은 `emptyDir` 볼륨이 있는 파드도 기본으로 거부하지만, ONP 는 막지 않는다. 관리되는 파드는 다른 노드에 다시 뜨고, 오토스케일러들도 흔히 그렇게 한다. 그 볼륨의 데이터는 사라진다.
+- **컨트롤러가 없는 파드**: controller ownerReference 가 없는 파드는 evict 하면 다시 만들어지지 않는다. `do-not-disrupt` 파드와 똑같이 다룬다. force 가 아니면 evict 하지 않고, 남아 있는 동안 노드를 끄지 않는다.
 - **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절. 하한은 Node 까지 Ready 인 `Ready` Machine 만 세고, 캐시를 거치지 않고 API 에서 읽는다(0.8.2) — Node 가 NotReady 인 멤버는 노드 손실 경로로 곧 `Off` 가 될 노드다.
 - **`maxConcurrent`**: 풀당 동시에 내려가는 노드 수 제한 (기본 1). `Draining`, `ShuttingDown`, `drain-now` 를 기다리는 것을 함께 센다.
 - **`onp.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 뒤 `Ready` 로 돌아간다.
 - **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 20 이상만 받는다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하고 그 뒤 10초마다 확인하므로, 그보다 짧으면 빈 노드도 timeout 으로 끄지 못한다. CRD 검증이 생기기 전에 저장된 값은 검증이 막지 못하므로 컨트롤러도 20초를 하한으로 쓴다. 짧은 timeout 이 그대로 통하면 `consolidateAfter: 0` 인 풀에서 `Draining` 과 `Ready` 를 끝없이 오간다. 실제 evict 가 있으면 넉넉히 준다.
-- **`drain.force`**: 기본 `false`. timeout 시 멈춤. `true` 는 NodePool 단위 명시적 opt-in.
+- **`drain.force`**: 기본 `false`. timeout 시 멈춤. `true` 는 NodePool 단위 명시적 opt-in 이고, 운영자가 요청한 drain 에만 효과가 있다.
 
 기본값은 모두 **보수적인 쪽**. "조용히 데이터를 잃는 기본값은 없다"가 일관된 원칙.
 
@@ -475,7 +484,8 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 | --- | --- | --- |
 | 부트 타임아웃 (`bootTimeout` 내 Node Ready 없음) | Booting 중 reconcile 마다(부팅 시작 15초 뒤부터) `PowerOn` 재전송, 그래도 Ready 없으면 `Machine.status.state = Failed` + Event | `Failed` 뒤에도 boot timeout 동안은 늦게 올라올 수 있어 `maxNodes` 자리를 잡는다(0.8.4). 그 동안 막힌 파드의 `ScaleUpBlocked` 메시지에 그 Machine 이름과 자리가 풀리는 시각이 나온다(0.8.5). Node 가 늦게라도 Ready 면 `Ready`, 계속 꺼져 있으면 운영자의 `wake-now` 를 기다린다 |
 | 매직 패킷 손실 (WoL ack 없음) | 같음 — Node Ready 신호로만 성공 판정 | provider 일반의 원칙 |
-| Drain 행 (PDB 등) | uncordon(ONP 가 건 cordon 만) + `Ready` 로 복귀 + `DrainTimeout` Event(`onp_drain_failure_total{reason="drain_timeout"}`) | `force=true` 는 `do-not-disrupt` 파드까지 evict 하지만 PDB 는 그대로 존중한다. drain 중에 노드가 죽었으면 `Ready` 뒤에 노드 손실 경로로 `Off` 가 된다 |
+| Drain 행 (PDB 등) | uncordon(ONP 가 건 cordon 만) + `Ready` 로 복귀 + `DrainTimeout` Event(`onp_drain_failure_total{reason="drain_timeout"}`) | Event 와 condition 메시지에 남은 파드와 이유가 나온다. `force=true` 는 `do-not-disrupt` 파드와 컨트롤러 없는 파드까지 evict 하지만 PDB 는 그대로 존중한다. drain 중에 노드가 죽었으면 `Ready` 뒤에 노드 손실 경로로 `Off` 가 된다 |
+| 자동 scale-down 을 시작한 뒤 파드가 붙음 | evict 하지 않는다. uncordon(ONP 가 건 cordon 만) + `Ready` 로 복귀 + `ScaleDownAborted` Event | 실패로 세지 않는다. 다시 `consolidateAfter` 동안 비어 있으면 끈다. uncordon 만 되고 `Ready` 쓰기가 실패한 뒤 파드가 떠나도 그 drain 은 이어 가지 않는다 |
 | 컨트롤러 재시작 | reconcile 재개 — `Machine.status` 가 source of truth | CRD-driven 상태 머신의 이점 |
 | onp-wol-agent 도달 불가 (power-on 요청 자체가 에러) | `Off` 유지, `PowerOnFailed` Event + `PowerOnSucceeded=False`, 15초마다 재시도(같은 에러의 Event 는 5분마다, 0.8.6). 이번 깨우기의 첫 실패부터 `--power-on-retry-timeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`) + Event, wake-now 제거 (0.8.3) | 재시도 동안은 `maxNodes` 자리를 잡고, `ScaleUpBlocked` 메시지에 그 Machine 이름이 나온다. `Failed` 뒤에도 boot timeout 동안은 늦게 켜질 수 있어 자리를 잡고, 메시지에 이름과 자리가 풀리는 시각이 나온다(0.8.5). 그 뒤는 부트 타임아웃과 같다 |
 | onp-shutdown-agent 도달 불가 / 노드가 안 꺼짐 | shutdown timeout(`--shutdown-timeout`, 기본 5분) 초과 시 `Failed` + Event(`onp_drain_failure_total{reason="shutdown_timeout"}`). Node 가 그 뒤에 NotReady 가 되면 grace 후 `Off`(NodeLost), 그 밖에는 운영자의 `wake-now` 로만 벗어난다 | 켜져 있는 동안 `maxNodes` 자리로 센다. Phase 2: provider.PowerOff hard-cut fallback |

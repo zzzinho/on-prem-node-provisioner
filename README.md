@@ -14,7 +14,7 @@ ONP 는 꺼져 있는 on-prem 물리 노드를 필요할 때 Wake-on-LAN 으로 
 ## 주요 특징
 
 - **워크로드 기반 scale-up**: pending 파드의 nodeSelector·required node affinity·taint 허용·리소스 요청을 꺼진 노드의 모양과 맞춰 보고, 그 파드가 실제로 올라갈 수 있는 노드만 켭니다.
-- **안전한 scale-down**: 빈 노드를 cordon 하고 Eviction API 로 파드를 내립니다(PodDisruptionBudget 존중). drain 이 끝나지 않으면 전원을 끄지 않고 되돌리며, 꺼졌는지 확인하지 못하면 `Failed` 로 멈춥니다.
+- **안전한 scale-down**: 빈 노드만 cordon 한 뒤 끄고, 그 사이 파드가 붙으면 그만둡니다. 운영자가 요청한 drain 은 Eviction API 로 파드를 내립니다(PodDisruptionBudget 존중). drain 이 끝나지 않으면 전원을 끄지 않고 되돌리며, 꺼졌는지 확인하지 못하면 `Failed` 로 멈춥니다.
 - **선언적 CRD**: 정책은 `NodePool`, 물리 노드 하나는 `Machine` 으로 선언합니다. 상태 머신은 `Machine.status` 에 있어 컨트롤러가 재시작해도 이어서 동작합니다.
 - **교체 가능한 전원 제어**: 전원 켜기는 `PowerProvider` 인터페이스 뒤에 있습니다. 현재 구현은 Wake-on-LAN 하나입니다.
 
@@ -60,7 +60,7 @@ stateDiagram-v2
   Ready --> Draining: 빈 노드 (또는 onp.io/drain-now)
   Ready --> Off: 외부 요인으로 NotReady (node-loss grace 뒤)
   Draining --> ShuttingDown: 파드가 모두 내려감
-  Draining --> Ready: drain timeout (uncordon)
+  Draining --> Ready: drain timeout, 자동 scale-down 중 파드가 붙음 (uncordon)
   ShuttingDown --> Off: Node NotReady 확인
   ShuttingDown --> Failed: shutdown timeout
   Failed --> Ready: 늦게라도 Node 가 Ready (shutdown timeout 제외)
@@ -82,8 +82,10 @@ fit 판단은 시뮬레이션이고 실제 배치는 kube-scheduler 가 합니�
 
 1. `Ready` 노드에 DaemonSet·static 파드를 빼고 아무 파드도 없으면, `consolidateAfter` 동안 그 상태가 이어지는지 봅니다. Ready 가 된 지 2분이 지나지 않은 노드와 Node 가 NotReady 인 노드는 대상이 아닙니다.
 2. `minNodes`·`maxConcurrent`·`cooldown.scaleDown`·`onp.io/do-not-disrupt` 를 확인합니다.
-3. 노드를 cordon 하고 Eviction API 로 남은 파드를 내립니다(`Draining`).
+3. 노드를 cordon 하고(`Draining`) 10초 뒤 여전히 비어 있는지 확인합니다. cordon 이 자리 잡기 전에 파드가 붙었으면 그 파드를 내리지 않습니다. ONP 가 건 cordon 을 풀고 `Ready` 로 돌아갑니다(`ScaleDownAborted` Event).
 4. `ShuttingDown` 으로 옮기면 shutdown-agent 가 호스트를 끕니다. Node 가 NotReady 가 되면 `Off` 입니다.
+
+파드가 도는 노드를 끄려면 Machine 에 `onp.io/drain-now=true` 를 답니다. 이 drain 만 Eviction API 로 파드를 내립니다. `onp.io/do-not-disrupt` 파드와 컨트롤러가 없는 파드(`kubectl run` 으로 만든 파드처럼 다시 만들어지지 않는 파드)는 `drain.force` 가 아니면 내리지 않습니다. `emptyDir` 볼륨이 있는 파드는 내리므로 그 볼륨의 데이터는 사라집니다. 자동 scale-down 이 진행 중일 때 달아도 그때부터 운영자의 drain 으로 봅니다.
 
 자세한 설계와 실패 모드는 [`docs/DESIGN.md`](docs/DESIGN.md) 에 있습니다.
 
@@ -212,6 +214,8 @@ kubectl annotate machine worker-1 onp.io/wake-now=true    # 켜기
 kubectl annotate machine worker-1 onp.io/drain-now=true   # drain 후 끄기
 ```
 
+위의 `demo` 는 컨트롤러가 없는 파드라 drain 이 내리지 않습니다. 끄기를 시험하려면 먼저 지우세요.
+
 ## 설정
 
 ### 운영 폴리시
@@ -227,11 +231,11 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 하는 노드 수. 기본 1. |
 | `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | 풀의 wake / power-off 결정 사이 최소 간격. `consolidateAfter` 와 같은 duration 형식입니다. |
 | `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고, ONP 가 건 cordon 을 푼 뒤 `Ready` 로 되돌립니다(`DrainTimeout` Event). 기본 300. **20 이상만 받습니다**: drain 은 cordon 뒤 10초를 기다린 다음 10초마다 확인하므로, 그보다 짧으면 빈 노드도 끄지 못합니다. 검증이 없던 버전에서 저장된 20 미만의 값은 20 으로 봅니다. 실제 evict 가 있으니 그보다 넉넉히 주세요. |
-| `drain.force` | NodePool | `true` 면 `onp.io/do-not-disrupt` 파드도 evict 합니다. PDB 는 그래도 존중합니다. 기본 `false`. |
+| `drain.force` | NodePool | `true` 면 `onp.io/drain-now=true` 로 시작한 drain 이 `onp.io/do-not-disrupt` 파드와 컨트롤러가 없는 파드도 evict 합니다. 컨트롤러가 없는 파드는 다시 만들어지지 않습니다. PDB 는 그래도 존중합니다. 자동 scale-down 은 이 값과 상관없이 아무 파드도 evict 하지 않습니다. 기본 `false`. |
 | `nodeRetention` | NodePool | `Delete` 면 ONP 가 끈 노드의 Node 객체를 지우고, 다음 부팅에 kubelet 이 다시 등록합니다. 외부 요인으로 꺼진 노드, `Failed`, 운영자가 cordon·do-not-disrupt·always-on 을 표시한 Node 는 지우지 않습니다. 손으로 단 Node 라벨은 함께 사라지니 `template.labels`·`Machine.spec.labels` 에 적어 두세요. 기본 `Retain`. |
 | `template.labels` / `template.taints` | NodePool | 깨운 Node 가 Ready 가 될 때 적용합니다. `Machine.spec.labels` 가 같은 키를 덮어씁니다. `onp.io/always-on` 은 적용하지 않습니다. taint 는 key 가 비지 않아야 하고 effect 는 `NoSchedule`·`PreferNoSchedule`·`NoExecute` 중 하나여야 합니다. |
 | `onp.io/always-on=true` | Node 라벨 | 그 노드는 scale-down 대상에서 빠지고, 컨트롤러·wol-agent 가 배치됩니다. |
-| `onp.io/do-not-disrupt=true` | Node / Pod 어노테이션 | Node 에 달면 자동 scale-down 에서 빠집니다. Pod 에 달면 그 노드는 비지 않은 것으로 보고, 수동 drain 도 (`force` 가 아니면) 그 파드를 내리지 않습니다. |
+| `onp.io/do-not-disrupt=true` | Node / Pod 어노테이션 | Node 에 달면 자동 scale-down 에서 빠집니다. Pod 에 달면 그 노드는 비지 않은 것으로 보고, 수동 drain 도 (`force` 가 아니면) 그 파드를 내리지 않습니다. 컨트롤러가 없는 파드는 이 어노테이션이 없어도 같습니다. |
 
 ### Machine 입력 검증
 
@@ -276,6 +280,13 @@ Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초
 
 Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용하지 않습니다. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 Argo CD 가 CRD 를 prune 하지 않습니다(CRD 가 지워지면 Machine·NodePool 도 모두 지워집니다).
 
+#### 0.9.0 이하에서 올릴 때: drain 이 내리는 파드
+
+- 자동 scale-down 은 파드를 evict 하지 않습니다. 0.9.0 까지는 빈 노드를 고른 뒤 cordon 이 자리 잡기 전에 붙은 파드를 evict 하고 노드를 껐습니다. 이제는 `ScaleDownAborted` Event 를 남기고 `Ready` 로 돌아갑니다.
+- `drain.force` 가 아니면 수동 drain 도 컨트롤러가 없는 파드를 evict 하지 않습니다. 그런 파드가 있는 노드는 꺼지지 않고 drain timeout 뒤 `Ready` 로 돌아갑니다. 전처럼 끄려면 그 파드를 먼저 지우거나 `drain.force: true` 로 둡니다.
+- 올리는 순간 `Draining` 이던 Machine 은 누가 시작한 drain 인지 기록이 없습니다. 노드에 파드가 있으면 evict 하지 않고 `Ready` 로 돌아가니, 수동 drain 이었다면 `onp.io/drain-now=true` 를 다시 답니다.
+- 0.9.0 은 자동 scale-down 에도 `onp.io/drain-now=true` 를 썼습니다. 새 버전은 아직 `Ready` 인 Machine 에 남은 이 값을 운영자의 요청으로 읽습니다. 0.9.0 은 보통 곧바로 처리하지만, 컨트롤러가 멈춰 있었다면 `kubectl get machines -o yaml` 에서 찾아 올리기 전에 지웁니다.
+
 #### 0.8.6 이하에서 올릴 때: 입력 검증
 
 0.9.0 부터 CRD 스키마가 위 설정 표와 "Machine 입력 검증" 표의 값을 `kubectl apply` 때 거부합니다. 이미 저장된 객체는 새 CRD 를 적용해도 바뀌거나 지워지지 않습니다. 다만 규칙을 어기는 객체를 갱신할 때 API 서버가 어떻게 검증하는지는 Kubernetes 버전에 따라 다릅니다(컨트롤러는 Machine 의 어노테이션과 두 리소스의 status 를 갱신합니다).
@@ -318,7 +329,7 @@ kubectl describe machine worker-1
 kubectl get events --field-selector involvedObject.kind=Machine
 ```
 
-주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `PowerOnFailed`, `PowerOnTimeout`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `DrainRefused`, `PoweringOff`, `PowerOffSkipped`, `PowerOffFailed`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`, `NodeDeleteFailed`, `CapacityDrift`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `InvalidSelector`. 풀 크기가 바뀔 때 나는 정보성 `Membership` 만 뺐습니다. 이 목록이 코드와 맞는지는 `scripts/check-event-reasons.sh` 로 확인합니다.
+주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `PowerOnFailed`, `PowerOnTimeout`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `ScaleDownAborted`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `DrainRefused`, `PoweringOff`, `PowerOffSkipped`, `PowerOffFailed`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`, `NodeDeleteFailed`, `CapacityDrift`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `InvalidSelector`. 풀 크기가 바뀔 때 나는 정보성 `Membership` 만 뺐습니다. 이 목록이 코드와 맞는지는 `scripts/check-event-reasons.sh` 로 확인합니다.
 
 컨트롤러가 다시 확인할 때마다 같은 조건을 찾는 Event(`PowerOnFailed`, `ScaleUpBlocked`, `ScaleDownBlocked`, `NodeRetained`, `NodeDeleteFailed`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `Failed` 뒤의 `TemplateRejected`)는 처음과 메시지가 바뀔 때 곧바로 나고, 조건이 이어지는 동안에는 5분마다 다시 납니다. 그래서 Event 의 count 는 시도 횟수가 아닙니다. 시도 횟수는 로그와 `onp_power_on_total{result="error"}` 로 봅니다. kube-apiserver 의 `--event-ttl` 이 5분보다 짧은 클러스터에서는 다시 나기 직전에 그 Event 가 잠깐 사라질 수 있습니다.
 
@@ -339,6 +350,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
 - **자동 scale-down 이 일어나지 않음**
   - `disruption.consolidationPolicy: WhenEmpty` 와 `consolidateAfter` 가 둘 다 설정돼 있는지 확인합니다.
   - `minNodes` 나 `maxConcurrent` 에 걸리면 `ScaleDownBlocked` Event 에 이유가 나옵니다. `onp.io/always-on`, `onp.io/do-not-disrupt`, `cooldown.scaleDown` 은 Event 없이 막습니다.
+  - 끄려던 노드에 파드가 붙으면 `ScaleDownAborted` Event 를 남기고 `Ready` 로 돌아갑니다. 실패가 아니므로 `onp_drain_failure_total` 로 세지 않습니다. 노드가 다시 `consolidateAfter` 동안 비어 있으면 끕니다.
 - **shutdown-agent 가 뜨지 않음**: 노드에 `onp.io/managed=true` 가 있는지, 네임스페이스가 privileged 파드를 허용하는지 확인합니다.
 - **Machine 이 `Failed`**: `kubectl describe machine <이름>` 의 `Ready` condition 에서 reason 을 보고 원인을 고칩니다. status 는 손으로 고치지 않습니다.
 
@@ -357,7 +369,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   `Failed` 인 Machine 에 단 `onp.io/drain-now` 는 `DrainRefused` Event 를 남기고 지웁니다.
 
   `BootTimeout`·`PowerOnTimeout` 으로 `Failed` 가 된 Machine 은 `bootTimeout` 동안만 `maxNodes` 자리를 잡습니다. 그 뒤에 노드가 올라오면(손으로 켠 경우 포함) 그 사이 깨운 다른 Machine 과 합쳐 `maxNodes` 를 넘을 수 있고, ONP 는 상한을 넘겼다는 이유로 노드를 끄지 않습니다. 손으로 켜거나 `wake-now` 를 달기 전에 풀에 켜진 노드 수를 확인합니다.
-- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸습니다. PodDisruptionBudget 이나 `onp.io/do-not-disrupt` 파드가 막는지 확인합니다. 그 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않습니다.
+- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸습니다. Event 와 `DrainSucceeded` condition 의 메시지에 노드에 남은 파드가 세 개까지 이유와 함께 나옵니다. 컨트롤러가 없는 파드, `onp.io/do-not-disrupt`, 아직 종료 중인 파드, evict 가 허용되지 않은 파드(PodDisruptionBudget 을 확인)입니다. 앞의 둘은 파드를 지우거나 `drain.force` 로 내립니다. 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않습니다.
 
 - **업그레이드 뒤 새 CRD 필드가 보이지 않음**: [업그레이드](#업그레이드) 참고. `kubectl explain` 결과가 낡았다면 `~/.kube/cache` 를 지우고 다시 확인합니다.
 

@@ -1,10 +1,10 @@
 # 02 — 자동 scale-down / 실 poweroff
 
-> **빈 노드가 `consolidateAfter` 만큼 유지되면 ONP 가 cordon → drain(PDB 존중) → shutdown-agent 로 실제 전원을 끈다.** 관측: `Ready→Draining→ShuttingDown→Off`, Event `PoweringOff`, 노드 실제 다운, `drain_failure` 증가 없음.
+> **빈 노드가 `consolidateAfter` 만큼 유지되면 ONP 가 cordon → 빈 노드 재확인 → shutdown-agent 로 실제 전원을 끈다.** 관측: `Ready→Draining→ShuttingDown→Off`, Event `PoweringOff`, 노드 실제 다운, `drain_failure` 증가 없음.
 
 ## 기능
 
-`ScaleDownReconciler` 가 빈 노드에 `emptySince` 를 스탬프하고, `consolidateAfter` 경과 + 풀 가드(minNodes/maxConcurrent/cooldown) 통과 시 `onp.io/drain-now` 를 단다. `MachineReconciler` 가 cordon → Eviction API drain → `ShuttingDown` 으로 전이하고, 해당 노드의 `onp-shutdown-agent` 가 `Machine.status` 를 watch 하다 `nsenter systemctl poweroff` 를 실행한다.
+`ScaleDownReconciler` 가 빈 노드에 `emptySince` 를 스탬프하고, `consolidateAfter` 경과 + 풀 가드(minNodes/maxConcurrent/cooldown) 통과 시 `onp.io/drain-now=when-empty` 를 단다. `MachineReconciler` 가 cordon 하고 노드가 여전히 비어 있으면 `ShuttingDown` 으로 전이하고(파드가 붙었으면 evict 하지 않고 `ScaleDownAborted` Event 와 함께 `Ready` 로 복귀), 해당 노드의 `onp-shutdown-agent` 가 `Machine.status` 를 watch 하다 `nsenter systemctl poweroff` 를 실행한다.
 
 ## 목적
 

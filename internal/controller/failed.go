@@ -9,7 +9,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
@@ -105,17 +104,15 @@ func (r *MachineReconciler) leaveFailed(ctx context.Context, m *v1alpha1.Machine
 }
 
 // refuseDrainWhileFailed drops a drain-now from a Failed Machine and says so: left
-// in place it would drain the node the moment it is back in service. The patch brings
-// m up to date, so it carries m's resourceVersion: without that check a judgment made
-// from a stale m would pass the Status().Update after it.
+// in place it would drain the node the moment it is back in service. The removal
+// brings m up to date, so it has to check m's resourceVersion: without that check a
+// judgment made from a stale m would pass the Status().Update after it.
 func (r *MachineReconciler) refuseDrainWhileFailed(ctx context.Context, m *v1alpha1.Machine) error {
 	if _, ok := m.Annotations[v1alpha1.AnnotationDrainNow]; !ok {
 		return nil
 	}
-	patch := client.MergeFromWithOptions(m.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	delete(m.Annotations, v1alpha1.AnnotationDrainNow)
-	if err := r.Patch(ctx, m, patch); err != nil {
-		return fmt.Errorf("remove drain-now annotation from machine %q: %w", m.Name, err)
+	if err := r.removeDrainAnnotation(ctx, m); err != nil {
+		return err
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonDrainRefused,
 		"not draining Node %q: the Machine is Failed; dropped %s", m.Spec.NodeName, v1alpha1.AnnotationDrainNow)
