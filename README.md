@@ -134,7 +134,7 @@ kubectl drain worker-1 --ignore-daemonsets
 노드를 끄고, Node 가 `NotReady` 가 되고 기기의 전원이 실제로 꺼질 때까지 기다립니다. 꺼지는 중에 보낸 패킷은 버려질 수 있고, Node 는 꺼진 뒤에도 1분쯤 `Ready` 로 보입니다.
 
 ```bash
-ssh worker-1 sudo systemctl poweroff
+ssh -t worker-1 sudo systemctl poweroff
 kubectl get node worker-1 -w         # NotReady 가 될 때까지
 ```
 
@@ -238,7 +238,7 @@ kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true
 kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
 ```
 
-`Ready` 로 돌아오면 내리지 못한 파드가 있다는 뜻입니다. `kubectl describe machine worker-1` 의 `DrainTimeout` Event 에 이유가 나옵니다.
+`Ready` 로 돌아오면 내리지 못한 파드가 있다는 뜻입니다. `kubectl describe machine worker-1` 의 `DrainTimeout` Event 에 이유가 나옵니다. `Off` 가 된 뒤 곧바로 다시 켜지면, 내린 파드가 갈 다른 노드가 없어 ONP 가 그 파드를 위해 노드를 깨운 것입니다.
 
 꺼진 노드를 요구하는 파드를 만들면 노드가 깨어납니다.
 
@@ -359,7 +359,7 @@ kubectl get nodepools.onp.zzzinho.github.io -o name \
   | xargs -I{} kubectl patch {} --type=merge -p '{"spec":{"disruption":{"consolidateAfter":null}}}'
 kubectl annotate machines.onp.zzzinho.github.io --all onp.zzzinho.github.io/wake-now=true --overwrite
 kubectl get machines.onp.zzzinho.github.io -w   # 모두 Ready 가 될 때까지
-kubectl get nodes                               # SchedulingDisabled 가 없어야 합니다
+kubectl get nodes                               # 모두 Ready 이고 SchedulingDisabled 가 없어야 합니다
 ```
 
 끝내 켜지지 않는 노드에 cordon 이 남았으면 2 뒤에 `kubectl uncordon <node>` 로 풉니다.
@@ -476,7 +476,7 @@ ONP 가 하지 않는 것:
 아직 0.x 버전이고 API 는 `v1alpha1` 입니다. 버전 사이에 CRD, Helm 값, 동작이 호환되지 않게 바뀔 수 있습니다.
 
 - **실제 하드웨어에서 확인함**: 0.9.0 까지의 버전. WoL 노드 한 대가 있는 microk8s 클러스터에서 wake, 파드 스케줄, drain, 전원 차단을 확인했습니다.
-- **테스트로만 확인함**: 0.10.0 에서 새로 들어간 동작. 예를 들어 파드가 붙으면 멈추는 자동 scale-down, 컨트롤러가 없는 파드의 보호, 헛된 깨우기의 간격 늘리기입니다.
+- **테스트로만 확인함**: 0.9.0 의 `Failed` 복구와 0.10.0 에서 새로 들어간 동작. 예를 들어 파드가 붙으면 멈추는 자동 scale-down, 컨트롤러가 없는 파드의 보호, 헛된 깨우기의 간격 늘리기입니다.
 - **아직 확인하지 않음**: 여러 노드를 함께 켜고 끄는 풀, arm64 노드, microk8s 가 아닌 배포판.
 
 버전별 변경과 검증 기록, 이후 계획은 [`ROADMAP.md`](ROADMAP.md) 에 있습니다.

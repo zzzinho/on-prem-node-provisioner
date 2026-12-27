@@ -134,7 +134,7 @@ kubectl drain worker-1 --ignore-daemonsets
 Power off the node. Wait until the Node is `NotReady` and the machine is really off. A packet that arrives during the shutdown can be lost, and the Node still shows `Ready` for about a minute after the power is off.
 
 ```bash
-ssh worker-1 sudo systemctl poweroff
+ssh -t worker-1 sudo systemctl poweroff
 kubectl get node worker-1 -w         # until it is NotReady
 ```
 
@@ -238,7 +238,7 @@ kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true
 kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
 ```
 
-If the Machine returns to `Ready`, ONP could not remove some Pods. The `DrainTimeout` Event in `kubectl describe machine worker-1` gives the reason.
+If the Machine returns to `Ready`, ONP could not remove some Pods. The `DrainTimeout` Event in `kubectl describe machine worker-1` gives the reason. If the node comes back on right after `Off`, the evicted Pods had no other node to run on, and ONP woke the node for them.
 
 Create a Pod that requires the node. The node wakes up.
 
@@ -359,7 +359,7 @@ kubectl get nodepools.onp.zzzinho.github.io -o name \
   | xargs -I{} kubectl patch {} --type=merge -p '{"spec":{"disruption":{"consolidateAfter":null}}}'
 kubectl annotate machines.onp.zzzinho.github.io --all onp.zzzinho.github.io/wake-now=true --overwrite
 kubectl get machines.onp.zzzinho.github.io -w   # until all are Ready
-kubectl get nodes                               # no SchedulingDisabled
+kubectl get nodes                               # all Ready, no SchedulingDisabled
 ```
 
 If a node that never comes up is still cordoned, run `kubectl uncordon <node>` after step 2.
@@ -476,7 +476,7 @@ Current limits:
 ONP is still at 0.x, and the API is `v1alpha1`. The CRDs, the Helm values, and the behavior may change in incompatible ways between versions.
 
 - **Tested on real hardware**: versions up to 0.9.0. Wake, Pod scheduling, drain, and power-off were tested on a microk8s cluster with one WoL node.
-- **Covered only by automated tests**: the behavior that is new in 0.10.0. For example, automatic scale-down stops when a Pod arrives, ONP protects Pods without a controller, and wakes that did not help a Pod become less frequent.
+- **Covered only by automated tests**: `Failed` recovery from 0.9.0, and the behavior that is new in 0.10.0. For example, automatic scale-down stops when a Pod arrives, ONP protects Pods without a controller, and wakes that did not help a Pod become less frequent.
 - **Not tested yet**: pools that power several nodes on and off together, arm64 nodes, and distributions other than microk8s.
 
 The changes in each version, the test records, and future plans are in [`ROADMAP.md`](ROADMAP.md) (Korean).

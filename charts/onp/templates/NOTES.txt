@@ -31,8 +31,9 @@ Images:
    empty. Leave consolidateAfter out until you have seen the node come back by
    Wake-on-LAN.
 
-3) Try it. Power a node off. ONP evicts its pods first, and their emptyDir data
-   is lost:
+3) Try it. First check that the node wakes by Wake-on-LAN at all (step 1 of the
+   README's quick start): if it does not, someone has to power it on by hand.
+   Then power it off. ONP evicts its pods first, and their emptyDir data is lost:
 
      kubectl annotate machine <name> onp.zzzinho.github.io/drain-now=true
      kubectl get machines -w
