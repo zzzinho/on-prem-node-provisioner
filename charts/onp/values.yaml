@@ -37,9 +37,11 @@ controller:
   # the Machine falls back to Off so scale-up can wake it again.
   nodeLossGracePeriod: 1m
   logLevel: info
-  # Single-replica by default. For HA set replicas > 1 AND leaderElect: true; the
-  # lease RBAC (Role/RoleBinding) is rendered only when leaderElect is true.
-  leaderElect: false
+  # Keep this on even with one replica. When a node stops answering, Kubernetes
+  # starts the controller on another node while the old one may still be running;
+  # the Lease keeps only one of them active. replicas > 1 requires it. The Lease
+  # RBAC (Role/RoleBinding) is rendered only when leaderElect is true.
+  leaderElect: true
   resources:
     requests:
       cpu: 50m

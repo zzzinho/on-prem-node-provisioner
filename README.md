@@ -259,8 +259,8 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | `controller.powerOnRetryTimeout` | `30m` | 전원 켜기 요청 자체가 이만큼 계속 실패하면(wol-agent 다운, 토큰 불일치 등) `Failed` 로 옮깁니다. 그 전까지는 15초마다 다시 시도합니다. 마지막 요청이 실제로 닿았을 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. 0 이하이면 컨트롤러가 시작하지 않습니다. |
 | `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. Node 가 Ready 인 동안은 다시 끄지 않고 사람을 기다립니다. 이 실패 뒤에 Node 가 NotReady 로 바뀌면 `Off` 로 옮기고, pending 파드가 있으면 다시 켭니다. |
 | `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. `ShutdownTimeout`·`TemplateRejected` 로 `Failed` 가 된 뒤에 NotReady 로 바뀐 노드도 같습니다. |
-| `controller.replicas` / `controller.leaderElect` | `1` / `false` | 여러 replica 를 쓰려면 `leaderElect: true` 도 켜야 합니다. |
-| `wolAgent.port` | `9119` | wol-agent 의 포트. agent 가 호스트 네트워크에서 이 포트를 열고, Service 와 컨트롤러도 같은 번호를 씁니다. |
+| `controller.replicas` / `controller.leaderElect` | `1` / `true` | replica 가 하나여도 켜 둡니다. 노드가 응답하지 않으면 Kubernetes 가 다른 노드에 컨트롤러를 새로 띄우는데, 옛 컨트롤러가 아직 돌고 있을 수 있습니다. Lease 가 둘 중 하나만 동작하게 합니다. 여러 replica 에는 반드시 필요합니다. |
+| `wolAgent.port` | `9119` | wol-agent 의 포트. 1024 이상이어야 합니다. agent 가 호스트 네트워크에서 이 포트를 열고, Service 와 컨트롤러도 같은 번호를 씁니다. |
 | `wolAgent.auth.enabled` | `true` | 컨트롤러와 wol-agent 사이 bearer token 인증. 차트가 토큰 Secret 을 만들고 업그레이드 때도 유지합니다. |
 | `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값을 지정하세요. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | shutdown-agent 배치 대상. |
@@ -280,7 +280,7 @@ helm upgrade onp ./charts/onp -n onp-system \
 kubectl apply -f charts/onp/crds/
 ```
 
-설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 줍니다.
+설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 줍니다. `--reuse-values` 는 쓰지 않습니다. 옛 차트의 기본값까지 넘겨, 새 차트에서 없어진 키가 있으면 렌더가 실패합니다.
 
 Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초 install 때만 설치). 새 버전이 CRD 를 바꿨다면 업그레이드 뒤 직접 적용하세요. 적용하지 않으면 컨트롤러가 `unknown field` 를 기록하고 상태 머신 일부가 동작하지 않을 수 있습니다.
 
@@ -360,7 +360,8 @@ helm install onp ./charts/onp -n onp-system --create-namespace -f onp-values.yam
 이 버전에서 바뀐 Helm 값:
 
 - `wolAgent.listenAddr` 는 없어졌습니다. 지정했다면 지우고 `wolAgent.port` 만 씁니다.
-- `namespace.create` 와 `namespace.podSecurityEnforce` 는 없어졌습니다. 네임스페이스는 `--create-namespace` 나 `kubectl create namespace` 로 만들고 PSA 라벨을 직접 답니다. `namespace.create: true` 였다면 `helm uninstall` 이나 Argo CD 의 prune 이 네임스페이스와 그 안의 Secret 까지 지웁니다. 먼저 백업하고, Argo CD 는 prune 을 끄고 sync 합니다.
+- `namespace.create` 와 `namespace.podSecurityEnforce` 는 없어졌습니다. 네임스페이스는 `--create-namespace` 나 `kubectl create namespace` 로 만들고 PSA 라벨을 직접 답니다. `namespace.create: true` 였다면 `helm uninstall` 이나 Argo CD 의 prune 이 네임스페이스와 그 안의 Secret 까지 지웁니다. 먼저 백업합니다. Argo CD 는 리비전을 바꾸기 전에 자동 sync 를 끄고, 그 Namespace 에 `argocd.argoproj.io/sync-options: Prune=false` 어노테이션을 답니다. 이 어노테이션이 없으면 나중에 prune 을 켤 때 지워집니다.
+- `controller.leaderElect` 의 기본값이 `true` 로 바뀌었습니다. `false` 로 지정했다면 그 줄을 지웁니다.
 - `placement.tolerations` 의 기본값이 `operator: Exists` 에서 컨트롤 플레인 taint 2개로 바뀌었습니다. 항상 켜진 노드에 직접 단 taint 가 있으면 이 값에 더합니다.
 - 차트가 모르는 키와 틀린 타입을 거부합니다(`values.schema.json`). 옛 값 파일에서 없어진 키와 오타를 지웁니다.
 

@@ -106,7 +106,7 @@ ONP is split into **three components**. A single binary was an option, but two p
 
 #### Components
 
-- **`onp-controller`**: a Deployment with one replica by default (to run more, turn on leader election). It runs on always-on nodes (`onp.zzzinho.github.io/always-on=true` nodeSelector). All reconciliation logic lives here: watching `NodePool` / `Machine`, watching pending Pods, fit simulation (which Machine, if woken, would let this Pod schedule), drain orchestration, and state machine transitions. It does not perform side effects on the outside world (power on/off) itself. It delegates them to the two agents.
+- **`onp-controller`**: a Deployment with one replica and leader election by default. It runs on always-on nodes (`onp.zzzinho.github.io/always-on=true` nodeSelector). All reconciliation logic lives here: watching `NodePool` / `Machine`, watching pending Pods, fit simulation (which Machine, if woken, would let this Pod schedule), drain orchestration, and state machine transitions. It does not perform side effects on the outside world (power on/off) itself. It delegates them to the two agents.
 
 - **`onp-wol-agent`**: a DaemonSet with `hostNetwork: true`. It runs **only on always-on nodes (the control plane or equivalent nodes)**, restricted by a nodeSelector. The controller sends it an HTTP/JSON request, "send a magic packet to this MAC address", and the agent sends the packet as an L2 broadcast from the host network interface. It holds no state. It only turns the request it receives into a packet. (This is a single one-shot request, so standard library HTTP is enough and gRPC is not needed. That avoids the protoc toolchain and extra dependencies. The transport is hidden inside the `PowerProvider` implementation and can be replaced later.)
 
@@ -533,4 +533,4 @@ Phase 1 assumes a **single subnet**. The wol-agent DaemonSet instance covers onl
 
 ### Leader Election
 
-If two replicas reconciled at the same time, they could issue contradictory power commands for the same Machine, so only one is ever active. The default is one replica with the `Recreate` strategy. To shorten failover, run 2 to 3 replicas and set `controller.leaderElect: true`. A standard `coordination.k8s.io/Lease` then keeps one of them active. The chart refuses to render more than one replica without leader election.
+If two replicas reconciled at the same time, they could issue contradictory power commands for the same Machine, so only one is ever active. The default is one replica, and a standard `coordination.k8s.io/Lease` keeps only one active. One replica needs the Lease too. When a node loses contact with the API server, Kubernetes starts a new Pod on another node, but the old process on the lost node may still run. To shorten failover, run 2 to 3 replicas. With `controller.leaderElect: false`, the chart uses the `Recreate` strategy. The chart refuses to render more than one replica without leader election.

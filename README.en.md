@@ -259,8 +259,8 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `controller.powerOnRetryTimeout` | `30m` | If the power-on request itself keeps failing for this long (the wol-agent is down or the token does not match, for example), the Machine moves to `Failed`. Until then, ONP retries every 15 seconds. The last request may have reached the node, so the Machine keeps its `maxNodes` slot for `bootTimeout` after `Failed`, then releases it. The controller does not start if this value is 0 or less. |
 | `controller.shutdownTimeout` | `5m` | If a node that ONP told to power off does not become NotReady within this time, its Machine moves to `Failed`. While the Node is Ready, ONP does not try to power it off again and waits for a person to act. If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`, and wakes it again if there is a pending Pod. |
 | `controller.nodeLossGracePeriod` | `1m` | If the Node of a Ready node stays NotReady for this long, ONP treats the Machine as `Off` so that it can be woken again. The same applies to a node that becomes NotReady after its Machine moved to `Failed` with `ShutdownTimeout` or `TemplateRejected`. |
-| `controller.replicas` / `controller.leaderElect` | `1` / `false` | To run more than one replica, also set `leaderElect: true`. |
-| `wolAgent.port` | `9119` | Port of the wol-agent. The agent listens on it on the host network, and the Service and the controller use the same number. |
+| `controller.replicas` / `controller.leaderElect` | `1` / `true` | Keep it on even with one replica. When a node stops answering, Kubernetes starts a new controller on another node, but the old one may still be running. The Lease keeps only one of them active. More than one replica requires it. |
+| `wolAgent.port` | `9119` | Must be 1024 or higher. Port of the wol-agent. The agent listens on it on the host network, and the Service and the controller use the same number. |
 | `wolAgent.auth.enabled` | `true` | Bearer token authentication between the controller and the wol-agent. The chart creates the token Secret and keeps it across upgrades. |
 | `wolAgent.auth.existingSecret` | `""` | Use this for a Secret that you created yourself (key `token`). Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set this value there. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | Nodes that run the shutdown-agent. |
@@ -280,7 +280,7 @@ helm upgrade onp ./charts/onp -n onp-system \
 kubectl apply -f charts/onp/crds/
 ```
 
-Pass the same values that you used for the installation (`--set` or `-f <values file>`) again.
+Pass the same values that you used for the installation (`--set` or `-f <values file>`) again. Do not use `--reuse-values`. It also passes the defaults of the old chart, so rendering fails if the new chart removed a key.
 
 Helm does not update the CRDs in `crds/` during `helm upgrade`. It installs them only on the first install. If the new version changes a CRD, apply it yourself after the upgrade. Otherwise, the controller may log `unknown field`, and part of the state machine may not work.
 
@@ -360,7 +360,8 @@ helm install onp ./charts/onp -n onp-system --create-namespace -f onp-values.yam
 Helm values that changed in this version:
 
 - `wolAgent.listenAddr` is gone. If you set it, remove it and use only `wolAgent.port`.
-- `namespace.create` and `namespace.podSecurityEnforce` are gone. Create the namespace with `--create-namespace` or `kubectl create namespace`, and add the PSA label yourself. If you used `namespace.create: true`, `helm uninstall` or an Argo CD prune also deletes the namespace and the Secrets in it. Back them up first, and sync with prune turned off in Argo CD.
+- `namespace.create` and `namespace.podSecurityEnforce` are gone. Create the namespace with `--create-namespace` or `kubectl create namespace`, and add the PSA label yourself. If you used `namespace.create: true`, `helm uninstall` or an Argo CD prune also deletes the namespace and the Secrets in it. Back them up first. In Argo CD, turn off automatic sync before you change the revision, and add the annotation `argocd.argoproj.io/sync-options: Prune=false` to that Namespace. Without the annotation, Argo CD deletes the namespace when you turn prune on later.
+- The default of `controller.leaderElect` changed to `true`. If you set it to `false`, delete that line.
 - The default of `placement.tolerations` changed from `operator: Exists` to the two control plane taints. If your always-on nodes have taints of your own, add them to this value.
 - The chart now rejects unknown keys and wrong types (`values.schema.json`). Remove the keys that are gone, and any typos, from your old values files.
 

@@ -106,7 +106,7 @@ ONP는 **세 개의 컴포넌트**로 쪼개진다. 한 개의 바이너리로 �
 
 #### 컴포넌트
 
-- **`onp-controller`** — Deployment, 기본 replica 하나 (여러 개로 늘리려면 leader election 을 켠다). 항상 켜진 노드에 배치한다 (`onp.zzzinho.github.io/always-on=true` nodeSelector). 모든 reconciliation 로직이 여기 모인다: `NodePool` / `Machine` watch, pending pod watch, fit 시뮬레이션(어떤 Machine을 깨우면 이 파드가 스케줄될까), drain orchestration, 상태 머신 전이. 외부 세계와의 부수 효과(전원 on/off)는 직접 하지 않고 두 agent에게 위임한다.
+- **`onp-controller`** — Deployment, 기본 replica 하나, leader election 켜짐. 항상 켜진 노드에 배치한다 (`onp.zzzinho.github.io/always-on=true` nodeSelector). 모든 reconciliation 로직이 여기 모인다: `NodePool` / `Machine` watch, pending pod watch, fit 시뮬레이션(어떤 Machine을 깨우면 이 파드가 스케줄될까), drain orchestration, 상태 머신 전이. 외부 세계와의 부수 효과(전원 on/off)는 직접 하지 않고 두 agent에게 위임한다.
 
 - **`onp-wol-agent`** — DaemonSet, `hostNetwork: true`. **항상 켜져 있는 노드(=컨트롤 플레인 또는 그에 준하는 노드)에만** 배치한다 (nodeSelector로 제한). 컨트롤러로부터 HTTP/JSON으로 "이 MAC 주소로 매직 패킷 보내" 요청을 받아, 호스트 네트워크 인터페이스에서 L2 브로드캐스트로 송신한다. 상태를 가지지 않는다 — 받은 요청을 그대로 패킷으로 변환할 뿐. (단일 one-shot 요청이라 gRPC 대신 표준 라이브러리 HTTP로 충분하다 — protoc 툴체인과 추가 의존성을 피한다. 전송은 `PowerProvider` 구현 내부에 숨겨져 추후 교체 가능.)
 
@@ -533,4 +533,4 @@ Phase 1 은 **단일 서브넷**을 가정한다 — wol-agent DaemonSet 인스�
 
 ### Leader Election
 
-두 replica 가 동시에 reconcile 하면 같은 Machine 에 대해 모순된 전원 명령이 발행될 수 있어, active 는 항상 하나로 둔다. 기본은 replica 하나와 `Recreate` 전략이다. failover 시간을 줄이려면 replica 를 2~3 으로 두고 `controller.leaderElect: true` 를 켠다. 그러면 표준 `coordination.k8s.io/Lease` 로 하나만 active 가 된다. leader election 없이 replica 를 늘리면 차트가 렌더링을 거부한다.
+두 replica 가 동시에 reconcile 하면 같은 Machine 에 대해 모순된 전원 명령이 발행될 수 있어, active 는 항상 하나로 둔다. 기본은 replica 하나이고, 표준 `coordination.k8s.io/Lease` 로 하나만 active 가 된다. replica 가 하나여도 Lease 가 필요하다. 노드가 API 서버와 끊기면 Kubernetes 가 다른 노드에 새 파드를 띄우지만, 끊긴 노드의 옛 프로세스는 계속 돌 수 있다. failover 시간을 줄이려면 replica 를 2~3 으로 둔다. `controller.leaderElect: false` 면 `Recreate` 전략을 쓴다. leader election 없이 replica 를 늘리면 차트가 렌더링을 거부한다.
