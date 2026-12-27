@@ -13,6 +13,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -927,7 +928,7 @@ func (r *MachineReconciler) scaleDownStop(ctx context.Context, m *v1alpha1.Machi
 	if err != nil || node == nil || node.Spec.Unschedulable {
 		return "", err
 	}
-	return "it is empty but not cordoned, so a pod may be on its way to it", nil
+	return "it is empty but not cordoned: its cordon was refused (see the controller log) or lifted, so a pod may be on its way to it", nil
 }
 
 // abortDrain stops a drain before any power-off: it lifts the cordon ONP placed and
@@ -1443,26 +1444,29 @@ func hasController(pod *corev1.Pod) bool {
 	return metav1.GetControllerOfNoCopy(pod) != nil
 }
 
-// drainBlockers names the first few pods left on a node that did not drain, each
-// with what keeps it there.
+// drainBlockers names a few of the pods left on a node that did not drain, each with
+// what keeps it there. The pods this drain never evicts come first: the others may go
+// by themselves, but no later drain gets past these. Pods already terminating come last.
 func drainBlockers(pods []corev1.Pod, force bool) string {
 	const named = 3
-	var out []string
+	var never, refused, leaving []string
 	for i := range pods {
-		if i == named {
-			out = append(out, fmt.Sprintf("%d more", len(pods)-named))
-			break
-		}
-		why := "no controller to create it again"
-		switch pod := &pods[i]; {
+		pod := &pods[i]
+		name := pod.Namespace + "/" + pod.Name
+		switch {
 		case pod.DeletionTimestamp != nil:
-			why = "still terminating"
+			leaving = append(leaving, name+" (still terminating)")
 		case isDrainable(pod, force):
-			why = "eviction not granted, check its PodDisruptionBudget"
+			refused = append(refused, name+" (eviction not granted, check its PodDisruptionBudget)")
 		case hasDoNotDisrupt(pod):
-			why = "do-not-disrupt"
+			never = append(never, name+" (do-not-disrupt)")
+		default:
+			never = append(never, name+" (no controller to create it again)")
 		}
-		out = append(out, fmt.Sprintf("%s/%s (%s)", pods[i].Namespace, pods[i].Name, why))
+	}
+	out := slices.Concat(never, refused, leaving)
+	if rest := len(out) - named; rest > 0 {
+		out = append(out[:named], fmt.Sprintf("%d more", rest))
 	}
 	return strings.Join(out, ", ")
 }

@@ -456,6 +456,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   - `disruption.consolidationPolicy: WhenEmpty` 와 `consolidateAfter` 가 둘 다 설정돼 있는지 확인합니다.
   - `minNodes` 나 `maxConcurrent` 에 걸리면 `ScaleDownBlocked` Event 에 이유가 나옵니다. `onp.zzzinho.github.io/always-on`, `onp.zzzinho.github.io/do-not-disrupt`, `cooldown.scaleDown` 은 Event 없이 막습니다.
   - 끄려던 노드에 파드가 붙으면 `ScaleDownAborted` Event 를 남기고 `Ready` 로 돌아갑니다. 실패가 아니므로 `onp_drain_failure_total` 로 세지 않습니다. 노드가 다시 `consolidateAfter` 동안 비어 있으면 끕니다.
+  - 빈 노드에 cordon 을 걸지 못해도(admission webhook 이 Node 수정을 거부하는 경우 등) `ScaleDownAborted` 가 나고, 메시지에 `not cordoned` 가 나옵니다. 거부된 이유는 컨트롤러 로그의 `cordon node` 에러에 있습니다. 원인을 고칠 때까지 `consolidateAfter` 와 `cooldown.scaleDown` 간격으로 되풀이합니다.
 - **shutdown-agent 가 뜨지 않음**: 노드에 `onp.zzzinho.github.io/managed=true` 가 있는지, 네임스페이스가 privileged 파드를 허용하는지 확인합니다.
 - **Machine 이 `Failed`**: `kubectl describe machine <이름>` 의 `Ready` condition 에서 reason 을 보고 원인을 고칩니다. status 는 손으로 고치지 않습니다.
 
@@ -474,7 +475,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   `Failed` 인 Machine 에 단 `onp.zzzinho.github.io/drain-now` 는 `DrainRefused` Event 를 남기고 지웁니다.
 
   `BootTimeout`·`PowerOnTimeout` 으로 `Failed` 가 된 Machine 은 `bootTimeout` 동안만 `maxNodes` 자리를 잡습니다. 그 뒤에 노드가 올라오면(손으로 켠 경우 포함) 그 사이 깨운 다른 Machine 과 합쳐 `maxNodes` 를 넘을 수 있고, ONP 는 상한을 넘겼다는 이유로 노드를 끄지 않습니다. 손으로 켜거나 `wake-now` 를 달기 전에 풀에 켜진 노드 수를 확인합니다.
-- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸습니다. Event 와 `DrainSucceeded` condition 의 메시지에 노드에 남은 파드가 세 개까지 이유와 함께 나옵니다. 컨트롤러가 없는 파드, `onp.zzzinho.github.io/do-not-disrupt`, 아직 종료 중인 파드, evict 가 허용되지 않은 파드(PodDisruptionBudget 을 확인)입니다. 앞의 둘은 파드를 지우거나 `drain.force` 로 내립니다. 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않습니다.
+- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸습니다. Event 와 `DrainSucceeded` condition 의 메시지에 노드에 남은 파드가 세 개까지 이유와 함께 나옵니다. 컨트롤러가 없는 파드와 `onp.zzzinho.github.io/do-not-disrupt` 파드가 먼저 나오고, evict 가 허용되지 않은 파드(PodDisruptionBudget 을 확인), 아직 종료 중인 파드가 뒤를 잇습니다. 앞의 둘은 파드를 지우거나 `drain.force` 로 내립니다. 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않습니다.
 
 - **업그레이드 뒤 새 CRD 필드가 보이지 않음**: [업그레이드](#업그레이드) 참고. `kubectl explain` 결과가 낡았다면 `~/.kube/cache` 를 지우고 다시 확인합니다.
 
