@@ -78,7 +78,7 @@
 
 - 스캐폴딩: **controller-gen + controller-runtime 직접 레이아웃** (kubebuilder full init 아님 — 멀티 바이너리·기존 파일 보존, 의존성 가볍게).
 - 컨트롤러 → wol-agent 전송: **HTTP/JSON (표준 라이브러리)**. `PowerProvider` 구현 내부에 숨겨 추후 교체 가능 (`DESIGN.md` 3.3 갱신됨).
-- 이미지 배포: **자체 zot OCI 레지스트리 (`<registry>/onp/...`)** (microk8s containerd 익명 pull, pullSecret 불필요).
+- 이미지 배포: **자체 OCI 레지스트리 (`<registry>/onp/...`)** (익명 pull, pullSecret 불필요).
 - 배포 방식: **Helm 차트 (`charts/onp/`)** — M2 부터 도입하고 마일스톤마다 컴포넌트를 더한다 (M4 shutdown-agent, M5 PSA·packaging). 생 manifest 는 두지 않는다.
 - 검증 대상: **실제 microk8s 클러스터의 물리 노드** (kind 아님).
 - `bootTimeout`: 컨트롤러 플래그 `--boot-timeout=10m` 상수. NodePool 이동은 M3.
@@ -155,9 +155,9 @@
 - [x] PSA `privileged` 네임스페이스 격리 매니페스트 — M5.4 에서 옵션 `namespace.yaml`(`createNamespace` 게이트) + NOTES/README 의 `kubectl label ns ... enforce=privileged` 안내로 완료
 - [x] Node NotReady 감지 시 `state=Off` 전이 — M4.0 (MachineReconciler `ShuttingDown→Off`, 실하드웨어 검증: agent `PoweringOff` → controller `PoweredOff`)
 - [x] **검증 (E2E #2)** — 실하드웨어 통과 (2026-06-03, 차트 0.4.0 배포). 두 경로 모두 검증:
-  - **성공경로**: 빈 노드(desktop1) → `consolidateAfter` 60s 경과 → `ScaleDown` 이벤트("empty for 1m0s") → 자동 `drain-now` → `Draining`(빈 노드라 즉시) → `DrainSucceeded` → shutdown-agent `PoweringOff` → Node NotReady → `state=Off`. 재기상(실 WoL 부팅 ~54s)으로 복구.
-  - **안전경로**: PDB(`pg-primary`, ALLOWED DISRUPTIONS=0)로 보호된 CNPG `pg-1` 이 있는 노드에 drain → eviction 차단 → `drain.timeoutSeconds`(30s) 초과 → `DrainTimeout` Warning + **uncordon + `state=Failed`**. **pg-1 은 한 번도 안 내려감** — "조용히 데이터를 잃지 않는다" 기본값 실증.
-  - 검증 노트: desktop1 의 GPU 핀 워크로드(Knative LLM)는 KPA 가 재배치하므로 빈 노드를 만들려면 수동 cordon 필요. **발견한 갭**: scale-down 이 cordon 한 노드를 재기상해도 ONP 가 자동 uncordon 하지 않음 → scale-up 으로 깨운 노드가 unschedulable 로 남을 수 있음. wake→Ready 경로에서 uncordon 필요 (아래 M5 항목 참조).
+  - **성공경로**: 빈 노드 → `consolidateAfter` 60s 경과 → `ScaleDown` 이벤트("empty for 1m0s") → 자동 `drain-now` → `Draining`(빈 노드라 즉시) → `DrainSucceeded` → shutdown-agent `PoweringOff` → Node NotReady → `state=Off`. 재기상(실 WoL 부팅 ~54s)으로 복구.
+  - **안전경로**: PDB(ALLOWED DISRUPTIONS=0)로 보호된 DB 파드가 있는 노드에 drain → eviction 차단 → `drain.timeoutSeconds`(30s) 초과 → `DrainTimeout` Warning + **uncordon + `state=Failed`**. **DB 파드는 한 번도 안 내려감** — "조용히 데이터를 잃지 않는다" 기본값 실증.
+  - 검증 노트: 노드에 고정된 워크로드는 그 오토스케일러가 다시 배치하므로 빈 노드를 만들려면 수동 cordon 필요. **발견한 갭**: scale-down 이 cordon 한 노드를 재기상해도 ONP 가 자동 uncordon 하지 않음 → scale-up 으로 깨운 노드가 unschedulable 로 남을 수 있음. wake→Ready 경로에서 uncordon 필요 (아래 M5 항목 참조).
 
 ---
 
@@ -191,7 +191,7 @@
 - [x] Status Conditions 표준화 (`PowerOnSucceeded`, `DrainSucceeded`, `Ready`) — `setCondition` 표준 패턴
 - [x] `charts/onp/` Helm 차트 마무리 — PSA(옵션 namespace 템플릿)·lease RBAC·values 정리·신규 플래그·버전 0.5.0
 - [x] README: 설치 가이드, 샘플 `NodePool` / `Machine` YAML, 운영 폴리시 표, 메트릭, 트러블슈팅
-- [x] **검증 (E2E #3)** — 실하드웨어 전수 통과 (2026-06-06, 차트 0.5.0 배포, microk8s desktop/desktop1). 12개 Phase + auto-uncordon: 설치/CRD, leader election, 메트릭 5종, 실 WoL wake(×4)·scale-up latency, minNodes 하한, 실 poweroff(×3), do-not-disrupt Pod/Node, drain.force, A1 shutdown 타임아웃, A2 노드 손실, cooldown.scaleDown 모두 관측. 목적 기능(wake / scale-down / do-not-disrupt / force) 재현 절차는 `docs/e2e/`.
+- [x] **검증 (E2E #3)** — 실하드웨어 전수 통과 (2026-06-06, 차트 0.5.0 배포, microk8s 노드 2대). 12개 Phase + auto-uncordon: 설치/CRD, leader election, 메트릭 5종, 실 WoL wake(×4)·scale-up latency, minNodes 하한, 실 poweroff(×3), do-not-disrupt Pod/Node, drain.force, A1 shutdown 타임아웃, A2 노드 손실, cooldown.scaleDown 모두 관측. 목적 기능(wake / scale-down / do-not-disrupt / force) 재현 절차는 `docs/e2e/`.
   - `maxConcurrent` 직렬화는 단일 wakeable 노드라 미관측(단위 테스트 `TestScaleDownDefersAtMaxConcurrent` 커버).
   - **발견**: (1) Helm 은 `helm upgrade` 시 `crds/` 를 갱신하지 않음 → 업그레이드 후 `kubectl apply -f charts/onp/crds/` 필요. (2) 관리 노드는 NodePool `template.labels` 를 실제로 carry 해야 wake 후 스케줄됨 → C3 에서 ONP 가 Ready 시 자동 적용으로 해소. 둘 다 README 트러블슈팅 반영.
 
@@ -208,8 +208,8 @@
 - [x] **C5** — wol-agent 인증: 컨트롤러↔agent 공유 bearer token(constant-time 비교, `MaxBytesReader`), Helm 토큰 Secret 자동 생성·persist, controller split-brain 가드. (hostNetwork 라 NetworkPolicy 불가 → 토큰이 실질 방어.)
 - [x] **C6** — shutdown-agent 가 `spec.shutdown.provider` 존중: non-agent provider 선택 시 agent 가 전원 안 끔 (Phase 2 hard-cut 경로와 충돌 방지).
 - [x] **C7** — `PowerProvider.PowerStatus` 반환을 `(power.State, error)` 로 안정화 (DESIGN 3.4 인터페이스와 일치, IPMI/Redfish 확장 대비).
-- [x] **검증 (E2E #4)** — 실하드웨어 통과 (2026-06-15, 차트 0.6.0 배포, microk8s desktop/desktop1). 이미지 빌드·푸시 → `helm upgrade` 0.5.0→0.6.0(토큰 Secret 자동 생성·split-brain 가드·CRD 무변·파드 健全), 그리고: **C5** 인증 wake 경로(controller→agent 401 없이 패킷 송신, Off→Booting), **C3** Ready 시 `CapacityDrift` Event(선언 4코어/8Gi vs 실제 20코어/62Gi) + 라벨 적용, **C1** spurious cordon 없음, **A2** 수동 shutdown→`NodeLost`+grace 1분→Ready→Off 모두 관측. C2/C4/C6/A1 은 단위 테스트(155) 커버, scale-down 파괴 경로는 M5 E2E #3(0.5.0) 기검증.
-  - **WoL 하드웨어 한계 발견**: desktop1(RTL8125B)은 **long-off WoL 불안정**(short-off OK / 2일 off 실패, ARP incomplete=링크 down). 전수 점검 결과 ASPM(lspci로 Disabled 확인)/EEE/wakeup 전부 정상이라 원인은 장시간 S5 링크 down — **스위치 green-ethernet 1순위 의심**(이전 ErP 가설은 short-off 성공으로 폐기). ONP는 boot-timeout→Failed 로 안전 처리 — Phase 2 boot-retry/backoff + IPMI provider 가치를 실증.
+- [x] **검증 (E2E #4)** — 실하드웨어 통과 (2026-06-15, 차트 0.6.0 배포, microk8s 노드 2대). 이미지 빌드·푸시 → `helm upgrade` 0.5.0→0.6.0(토큰 Secret 자동 생성·split-brain 가드·CRD 무변·파드 健全), 그리고: **C5** 인증 wake 경로(controller→agent 401 없이 패킷 송신, Off→Booting), **C3** Ready 시 `CapacityDrift` Event(선언 4코어/8Gi vs 실제 20코어/62Gi) + 라벨 적용, **C1** spurious cordon 없음, **A2** 수동 shutdown→`NodeLost`+grace 1분→Ready→Off 모두 관측. C2/C4/C6/A1 은 단위 테스트(155) 커버, scale-down 파괴 경로는 M5 E2E #3(0.5.0) 기검증.
+  - **WoL 하드웨어 한계 발견**: 노드 하나(RTL8125B)는 **long-off WoL 불안정**(short-off OK / 2일 off 실패, ARP incomplete=링크 down). 전수 점검 결과 ASPM(lspci로 Disabled 확인)/EEE/wakeup 전부 정상이라 원인은 장시간 S5 링크 down — **스위치 green-ethernet 1순위 의심**(이전 ErP 가설은 short-off 성공으로 폐기). ONP는 boot-timeout→Failed 로 안전 처리 — Phase 2 boot-retry/backoff + IPMI provider 가치를 실증.
 
 ### M5.7 — always-on 노드 보호 (차트 0.6.1)
 
@@ -219,15 +219,15 @@
 - [x] **scale-down 제외** — always-on 노드는 Node `do-not-disrupt` 처럼 empty 타이머를 시작하지 않는다. 거부된 drain 을 scale-down 이 계속 재요청하는 루프 방지.
 - [x] **Recreate 롤아웃** — `controller.leaderElect: false` 면 Deployment strategy 를 `Recreate` 로 렌더(구 파드 종료 후 신 파드 시작).
   - **Helm 4 업그레이드 주의**: Helm 4 는 server-side apply 라, 0.6.0 이하에서 올리면 apiserver 가 기본값으로 채운 `strategy.rollingUpdate`(소유자 없음)가 남아 `rollingUpdate: Forbidden ... 'Recreate'` 로 실패한다(템플릿에 `rollingUpdate: null` 을 넣어도 동일). 업그레이드 전에 한 번만 `kubectl -n onp-system patch deploy onp-controller --type=json -p '[{"op":"remove","path":"/spec/strategy/rollingUpdate"},{"op":"replace","path":"/spec/strategy/type","value":"Recreate"}]'`. strategy 는 파드 템플릿 밖이라 롤아웃을 일으키지 않는다. 신규 설치·Helm 3 업그레이드는 해당 없음.
-- [x] **검증** — 실클러스터 배포 (2026-10-04, `helm upgrade` 0.6.0→0.6.1, 위 1회 패치 후). 컨트롤러·wol-agent 0.6.1 이 always-on 노드(desktop1)에서 Running, strategy `Recreate`, 에러 로그 없음. 거부 경로 자체는 단위 테스트로 커버(가드 제거 시 두 테스트 실패 확인) — always-on 노드를 실제로 drain 시도하는 라이브 검증은 하지 않는다.
+- [x] **검증** — 실클러스터 배포 (2026-10-04, `helm upgrade` 0.6.0→0.6.1, 위 1회 패치 후). 컨트롤러·wol-agent 0.6.1 이 always-on 노드에서 Running, strategy `Recreate`, 에러 로그 없음. 거부 경로 자체는 단위 테스트로 커버(가드 제거 시 두 테스트 실패 확인) — always-on 노드를 실제로 drain 시도하는 라이브 검증은 하지 않는다.
 
 ### M5.8 — drain 완료 판정 + Booting 중 PowerOn 재전송 (차트 0.6.2)
 
-**왜**: on-demand 노드(desktop) 실하드웨어 전원 사이클(2026-10-05)에서 두 결함이 드러났다. ① eviction 이 받아들여지는 순간 종료 중(Terminating) 파드를 워크로드에서 빼서, `Draining`·`DrainSucceeded`·전원 차단이 같은 초에 일어났다 — 파드의 graceful 종료(preStop, `terminationGracePeriodSeconds`)를 기다리지 않고 OS 를 내림. ② `ShuttingDown → Off` 는 Node NotReady(=kubelet 정지) 시점이라 OS 종료 완료보다 앞선다. Pending 파드 때문에 scale-up 이 Off 직후(+60초) 깨웠고, 아직 S5 에 못 들어간 보드가 매직 패킷을 버려 boot-timeout(10분) → `Failed` 로 끝났다.
+**왜**: on-demand 노드 실하드웨어 전원 사이클(2026-10-05)에서 두 결함이 드러났다. ① eviction 이 받아들여지는 순간 종료 중(Terminating) 파드를 워크로드에서 빼서, `Draining`·`DrainSucceeded`·전원 차단이 같은 초에 일어났다 — 파드의 graceful 종료(preStop, `terminationGracePeriodSeconds`)를 기다리지 않고 OS 를 내림. ② `ShuttingDown → Off` 는 Node NotReady(=kubelet 정지) 시점이라 OS 종료 완료보다 앞선다. Pending 파드 때문에 scale-up 이 Off 직후(+60초) 깨웠고, 아직 S5 에 못 들어간 보드가 매직 패킷을 버려 boot-timeout(10분) → `Failed` 로 끝났다.
 
 - [x] **drain 이 종료 중 파드를 기다림** — `isWorkload` 가 Terminating 파드도 노드를 차지하는 것으로 센다(`kubectl drain` 의 wait-for-delete 와 같은 의미). `isDrainable` 은 이미 종료 중인 파드를 다시 evict 하지 않는다. 영영 안 사라지면 기존 drain timeout → `Failed` + uncordon 이 backstop. scale-down 의 empty 판정도 같은 정의를 써서 파드가 실제로 사라진 뒤에 타이머를 시작한다.
 - [x] **Booting 중 PowerOn 재전송** — Node 가 아직 Ready 가 아니면 `BootStartTime` 뒤 첫 폴링 간격(15초)이 지난 시점부터 Booting reconcile 이 돌 때마다 `PowerOn` 을 다시 보낸다. 마지막으로 보낸 시각은 보지 않으므로 15초 requeue 말고 Node 이벤트로 도는 reconcile 도 명령을 보낸다(Node 가 등록된 wake 한 번에 4~6번, 등록 순간에는 21~50ms 간격으로 두세 번). 켜진 보드에 power-on 은 no-op 이라 안전, CRD 변경 없음. `Failed` 이후 재시도는 여전히 Phase 2.
-- [x] **검증** — 실하드웨어 (2026-10-05, 차트 0.6.2, desktop 이 S5 로 ~40분 꺼진 뒤 `Failed → Off` 복구 + wake-now). 08:23:48 첫 `PowerOn` → 08:24:03·08:24:18 재전송(15초 간격) → 08:24:20 Node Ready + `Uncordoned`. 재전송은 부팅 중 무해함을 확인(이번엔 첫 패킷으로 깨어남). drain 대기 수정은 단위 테스트로 커버, 실하드웨어 drain 은 다음 전원 사이클에서 확인.
+- [x] **검증** — 실하드웨어 (2026-10-05, 차트 0.6.2, 노드가 S5 로 ~40분 꺼진 뒤 `Failed → Off` 복구 + wake-now). 08:23:48 첫 `PowerOn` → 08:24:03·08:24:18 재전송(15초 간격) → 08:24:20 Node Ready + `Uncordoned`. 재전송은 부팅 중 무해함을 확인(이번엔 첫 패킷으로 깨어남). drain 대기 수정은 단위 테스트로 커버, 실하드웨어 drain 은 다음 전원 사이클에서 확인.
 - [x] **drain 대기 실하드웨어 확인** (2026-10-05) — drain-now → 기존 decode 파드가 09:03:48 에 사라진 뒤 09:03:56 `DrainSucceeded`(0.6.1 에선 eviction 과 같은 초). Off 7초 뒤 자동 wake 의 첫 패킷은 버려졌고(부팅 89초, 정상 32초) 15초 간격 재전송으로 `Failed` 없이 Ready.
 
 ### M5.9 — 전수 점검 안전 수정 (차트 0.6.3)
@@ -243,7 +243,7 @@
 - [x] **cordon 후 대기 + API 확인** — 새로 cordon 한 패스는 판정 없이 한 폴링 대기, ShuttingDown 직전 노드 파드를 API 로 재확인. (대기는 실제로 지켜지지 않았다 — M5.13 에서 수정.)
 - [x] **설계 원칙** — CLAUDE.md 에 SRP/OCP 추가. 안전 판정 함수는 `internal/controller/guards.go` 로 모음.
 - **업그레이드**: Machine CRD 가 바뀌었으므로 `kubectl apply -f charts/onp/crds/` 후 `helm upgrade` (Helm 은 crds/ 를 업그레이드하지 않음).
-- [x] **검증** — 실클러스터 배포 (2026-10-06, CRD apply → `helm upgrade` 0.6.2→0.6.3). `desktop` Machine 의 nodeName 변경 dry-run 이 `nodeName is immutable` 로 거부됨, shutdown-agent DaemonSet 에 always-on 제외 affinity 반영, 세 컴포넌트 0.6.3 Running·에러 로그 없음. 각 수정은 단위 테스트로 커버(수정을 되돌리면 해당 테스트가 실패함을 확인). 전원 사이클로 하는 실하드웨어 확인은 하지 않음.
+- [x] **검증** — 실클러스터 배포 (2026-10-06, CRD apply → `helm upgrade` 0.6.2→0.6.3). 관리 노드 Machine 의 nodeName 변경 dry-run 이 `nodeName is immutable` 로 거부됨, shutdown-agent DaemonSet 에 always-on 제외 affinity 반영, 세 컴포넌트 0.6.3 Running·에러 로그 없음. 각 수정은 단위 테스트로 커버(수정을 되돌리면 해당 테스트가 실패함을 확인). 전원 사이클로 하는 실하드웨어 확인은 하지 않음.
 
 ### M5.10 — 상태 고착·잘못된 상태 수정 (차트 0.6.4)
 
@@ -256,7 +256,7 @@
 - [x] **minNodes / maxNodes 집계** — 하한은 Ready 만, 상한은 Node 가 켜져 있는 Failed 도 센다.
 - [x] **scale-down watch** — NodePool spec 변경·Node 예외(do-not-disrupt, always-on) 변경에 반응. 공용 매퍼는 `mapping.go`.
 - [x] **풀 충돌** — 정렬로 결정적, drain 은 force 없이 최단 timeout, template 은 Machine 라벨만, scale-up 후보에서 제외.
-- [x] **검증** — 실클러스터 배포 (2026-10-06, `helm upgrade` 0.6.3→0.6.4, CRD 무변). 세 컴포넌트 0.6.4 Running, `desktop` Ready 유지, 에러 로그 없음. 각 수정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인).
+- [x] **검증** — 실클러스터 배포 (2026-10-06, `helm upgrade` 0.6.3→0.6.4, CRD 무변). 세 컴포넌트 0.6.4 Running, 관리 노드 Ready 유지, 에러 로그 없음. 각 수정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인).
 
 ### M5.11 — fit 정확도 (차트 0.7.0)
 
@@ -266,7 +266,7 @@
 - [x] **실제 Node 에서 출발** — 라벨(`kubernetes.io/os`·`arch`·hostname·GFD/NFD) 위에 template·Machine 라벨, 운영자 cordon·taint 유지(`node.kubernetes.io/*` 와 ONP cordon 제외). cordon 판정 `schedulable` 을 기본 Predicate 로 추가.
 - [x] **용량** — 기본 자원은 spec 과 마지막 보고 allocatable 중 작은 값, 선언된 확장 자원은 상한 없음, 미선언 자원은 Node 값, 배정된 채 남은 파드의 요청량을 뺌(종료 중 파드 제외). CapacityDrift 는 Allocatable 과 비교.
 - [x] **PV node affinity** — `scheduler.VolumeNodeAffinity`. PVC·PV 는 APIReader 로 get 만(RBAC get 추가, list/watch 없음).
-- [x] **검증** — 실클러스터 배포 (2026-10-06, `helm upgrade` 0.6.4→0.7.0, CRD 무변, ClusterRole 갱신). 세 컴포넌트 0.7.0 Running, `desktop` Ready 유지, 에러 로그 없음. 각 판정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인). 참고: 검증 클러스터의 kube-apiserver 는 `--authorization-mode=AlwaysAllow` 라 RBAC 가 강제되지 않는다 — 차트 ClusterRole 은 생성된 `config/rbac/role.yaml` 과 rules 가 같음을 확인하는 것으로 갈음.
+- [x] **검증** — 실클러스터 배포 (2026-10-06, `helm upgrade` 0.6.4→0.7.0, CRD 무변, ClusterRole 갱신). 세 컴포넌트 0.7.0 Running, 관리 노드 Ready 유지, 에러 로그 없음. 각 판정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인). 참고: 이 검증은 RBAC 권한이 충분한지 보여 주지 않는다 — 차트 ClusterRole 은 생성된 `config/rbac/role.yaml` 과 rules 가 같음을 확인하는 것으로 갈음.
 
 ### M5.12 — 관측성·보안·잡음 (차트 0.7.1)
 
@@ -281,7 +281,7 @@
 - [x] **do-not-disrupt 계약** — DaemonSet·static Pod 의 어노테이션도 노드를 지킨다(`keepsNodeOn`). 잘못된 machineSelector 는 `InvalidSelector` Event 후 멈춤.
 - **하지 않은 것**: drain 도중 Machine 을 지우면 ONP cordon 이 남는다. finalizer 로 막을 수 있지만 컨트롤러가 없을 때 Machine 삭제가 막히는 비용이 있어 보류 — Machine 을 지우기 전에 Draining/ShuttingDown 이 아닌지 확인한다.
 - **업그레이드**: Machine CRD 가 바뀌었다(macAddress 패턴). `kubectl apply -f charts/onp/crds/` 후 `helm upgrade`.
-- [x] **검증** — 실클러스터 배포 (2026-10-06, CRD apply → `helm upgrade` 0.7.0→0.7.1). wol-agent 가 `--require-token` 으로 기동, EUI-64 MAC 으로 Machine 생성 dry-run 이 CRD 패턴에 거부, `onp_nodes_total` 이 `on-demand` 풀의 6개 상태를 0 포함해 노출, `desktop` Ready 유지·에러 없음. 각 수정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인).
+- [x] **검증** — 실클러스터 배포 (2026-10-06, CRD apply → `helm upgrade` 0.7.0→0.7.1). wol-agent 가 `--require-token` 으로 기동, EUI-64 MAC 으로 Machine 생성 dry-run 이 CRD 패턴에 거부, `onp_nodes_total` 이 `on-demand` 풀의 6개 상태를 0 포함해 노출, 관리 노드 Ready 유지·에러 없음. 각 수정은 단위 테스트로 커버(되돌리면 해당 테스트 실패 확인).
 
 ### M5.13 — cordon 후 대기 (차트 0.7.2)
 
@@ -302,8 +302,8 @@
 - [x] **RBAC** — 컨트롤러 `nodes` delete.
 - **한계**: 새 메트릭 없음(Event 로만). Node Lease 로 꺼짐을 한 번 더 확인하지 않음(ShuttingDown 의 NotReady 전이만 믿음). 지연 삭제 같은 enum 값 없음. 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않음. 운영자 소유 라벨은 Node 와 함께 사라지므로 `Machine.spec.labels`·template 에 선언해야 함(ONP 는 Ready 때 다른 값도 덮어쓴다).
 - **업그레이드**: Machine·NodePool CRD 가 바뀌었다. `kubectl apply -f charts/onp/crds/` 후 `helm upgrade`. 기존 풀은 `Retain` 기본이라 동작이 바뀌지 않는다. 켜려면 해당 NodePool 에 `nodeRetention: Delete`. 업그레이드 전에 이미 Off 였던 Machine 은 `powerOffTime` 이 없어 그 Node 를 지우지 않는다 — 다음 ONP power-off 부터 적용.
-- [x] **검증 (2026-12-05, microk8s desktop, 0.8.0)** — Delete 풀 두 사이클. Off 확정 0~1초 뒤 `NodeDeleted`, DS 파드 43~48초 뒤 소멸. Node 가 없는 상태에서 스냅샷 라벨(GFD `gpu.product`·`gpu.machine`)과 `nvidia.com/gpu: 1` 로 깨우기 → 31초 뒤 재등록·Ready → 60초 뒤 GPU 바인딩. Machine.spec.labels 의 `gpu.deploy.driver=pre-installed` 가 Ready 와 같은 초에 붙고 gpu-operator 뒤에도 유지(Ready 후 약 4분 관찰). 두 Off 모두 첫 삭제가 Conflict → 0.8.1 에서 경고 제거.
-- [x] **검증 (2026-12-06, microk8s desktop, 0.8.1)** — `helm upgrade` 만으로 배포(revision 25, CRD·RBAC 무변). Delete 풀 한 사이클: 05:33:38Z 테스트 파드로 wake → 05:34:11Z Node 재등록·Ready → 05:44:44Z Draining → 05:45:34Z Off → 05:45:35Z `NodeDeleted`. 검증 구간 Event 에 `NodeDeleteFailed` 0건, Node 삭제 약 47초 뒤 DaemonSet 파드 소멸. `status.lastNode.time` 이 05:45:34 → 05:45:35 로 두 번 기록된 것이 관측됐다(0.8.1 은 Conflict 를 로그·Event 로 남기지 않아 어느 경로였는지 직접 증거는 없음). 같은 날 04:30Z 무렵 운영 판단으로 Machine `desktop` 의 `spec.labels` 에서 `nvidia.com/gpu.deploy.driver` 선언을 뺐다. gpu-operator 가 이 라벨을 `true` 로 붙여도 driver DaemonSet 은 생기지 않았고 GPU 는 정상이었다(이 사이클의 GPU 파드에서 `nvidia-smi` 성공).
+- [x] **검증 (2026-12-05, microk8s, 0.8.0)** — Delete 풀 두 사이클. Off 확정 0~1초 뒤 `NodeDeleted`, DS 파드 43~48초 뒤 소멸. Node 가 없는 상태에서 스냅샷 라벨(GFD `gpu.product`·`gpu.machine`)과 `nvidia.com/gpu: 1` 로 깨우기 → 31초 뒤 재등록·Ready → 60초 뒤 GPU 바인딩. Machine.spec.labels 의 `gpu.deploy.driver=pre-installed` 가 Ready 와 같은 초에 붙고 gpu-operator 뒤에도 유지(Ready 후 약 4분 관찰). 두 Off 모두 첫 삭제가 Conflict → 0.8.1 에서 경고 제거.
+- [x] **검증 (2026-12-06, microk8s, 0.8.1)** — `helm upgrade` 만으로 배포(revision 25, CRD·RBAC 무변). Delete 풀 한 사이클: 05:33:38Z 테스트 파드로 wake → 05:34:11Z Node 재등록·Ready → 05:44:44Z Draining → 05:45:34Z Off → 05:45:35Z `NodeDeleted`. 검증 구간 Event 에 `NodeDeleteFailed` 0건, Node 삭제 약 47초 뒤 DaemonSet 파드 소멸. `status.lastNode.time` 이 05:45:34 → 05:45:35 로 두 번 기록된 것이 관측됐다(0.8.1 은 Conflict 를 로그·Event 로 남기지 않아 어느 경로였는지 직접 증거는 없음). 같은 날 04:30Z 무렵 운영 판단으로 그 Machine 의 `spec.labels` 에서 `nvidia.com/gpu.deploy.driver` 선언을 뺐다. gpu-operator 가 이 라벨을 `true` 로 붙여도 driver DaemonSet 은 생기지 않았고 GPU 는 정상이었다(이 사이클의 GPU 파드에서 `nvidia-smi` 성공).
 - [ ] **검증 (남음)** — NodeLost 에서 Node 보존, 운영자 cordon Node 보존 + `NodeRetained`, 손으로 켠 호스트 보존(`kubeletSeenSince`), Retain 풀 동작 불변, Node 없는 상태에서 수동 `wake-now`.
 
 ### M5.15 — NotReady 노드와 scale-down·가드 신선도 (차트 0.8.2)
@@ -329,7 +329,7 @@
 - [x] **CRD 에 `argocd.argoproj.io/sync-options: Prune=false`** — Machine·NodePool 타입의 `+kubebuilder:metadata:annotations` 마커로 생성한다(재생성해도 유지). 스키마는 그대로.
 - [x] **`make manifests` 가 차트 사본까지 갱신** — `config/crd/bases` 를 `charts/onp/crds` 로 복사한다. 손 복사를 없애 두 경로가 갈라지지 않게.
 - [x] **문서** — `docs/e2e`: Argo CD 로 배포한 클러스터의 절차(버전 올리기, 머지 전 리비전 시험, 자동 동기화 끄기와 원복, 깨우지 않는 토큰 확인). README: Argo CD 면 CRD 가 prune 되지 않는다는 설명.
-- **업그레이드**: CRD 는 어노테이션만 추가, RBAC·바이너리 무변(이미지 재빌드 없음). Argo CD 로 배포한 클러스터는 `helm upgrade` 를 쓰지 않고 Application 의 `targetRevision` 을 올린다. 검증 클러스터의 Application 은 상위 앱(app-of-apps) 밖이라 `targetRevision` 변경을 머지한 뒤 `kubectl apply` 로 적용한다. 절차는 `docs/e2e/README.md`. 2026-12-10 부터는 검증 클러스터의 Application 이 상위 앱 안에 있어 머지만으로 반영된다.
+- **업그레이드**: CRD 는 어노테이션만 추가, RBAC·바이너리 무변(이미지 재빌드 없음). Argo CD 로 배포한 클러스터는 `helm upgrade` 를 쓰지 않고 Application 의 `targetRevision` 을 올린다. 절차는 `docs/e2e/README.md`.
 - [x] **검증** — 2026-12-08, 리비전 `ce80701`(v0.8.2)로 sync 뒤 `machines.onp.io`·`nodepools.onp.io` 모두 `Prune=false` 확인, CRD generation·워크로드 무변.
 
 ### M5.17 — 켜기가 계속 실패하는 Machine 의 maxNodes 자리 (차트 0.8.3)
@@ -428,7 +428,10 @@
   - [x] 나머지 실패는 운영자가 `onp.io/wake-now` 로 다시 시작한다. 끄기를 확인하지 못한 노드는 켜져 있을 수 있어 자동으로 풀지 않는다.
 - [ ] **실기 확인** — 0.9.0 을 배포해 며칠 쓰고, 문제가 없으면 1.0.0 으로 올린다. 위 둘은 지금 모킹한 테스트로만 확인했다.
 
-**남에게 배포하기로 하면 할 것** (지금은 하지 않는다): `onp.zzzinho.github.io/v1` API 와 `Machine` 이름 결정(Cluster API 와 겹친다), 공개 이미지·차트와 릴리스 노트, 1.x 호환성 약속 문서, RC 기간. 다른 사용자가 없으면 필요하지 않다.
+**공개 배포**
+
+- [x] **공개 이미지·차트와 릴리스 노트** (0.10.0) — `v*` 태그를 올리면 이미지 셋(amd64, arm64)과 Helm 차트를 GHCR 에 올리고 GitHub Release 를 만든다. 절차는 [`CONTRIBUTING.md`](CONTRIBUTING.md#릴리스).
+- [ ] **1.0 전에 정할 것** — `onp.zzzinho.github.io/v1` API 와 `Machine` 이름(Cluster API 와 겹친다), 1.x 호환성 약속 문서, RC 기간. 그 전까지는 0.x 로 내고 호환되지 않는 변경이 있을 수 있다.
 
 **알고 두는 결함**: Machine 둘이 같은 Node 를 가리키고 둘 다 `Off` 이면 scale-up 이 하나를 고른 뒤 깨우는 중으로 본다. 건강한 다른 Machine 이 있어도 파드가 계속 Pending 이다(시뮬레이션에서 12시간). 설정이 잘못됐을 때만 생기고 `DuplicateNode` Event 로 보인다.
 
