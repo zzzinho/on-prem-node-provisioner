@@ -416,6 +416,22 @@
 
 ---
 
+## v1.0 — 범위
+
+**목적**: 개인 클러스터의 물리 노드를 필요할 때 켜고, 필요 없으면 끈다. 0.8.6 이 이미 한다. 1.0 은 여기에 둘만 더하고 기능 개발을 멈춘다. 그 뒤에는 쓰면서 불편한 것만 고친다.
+
+- [ ] **V1.1 CRD 검증** — 나중에 실패할 값을 `kubectl apply` 에서 거부한다: 형식이 틀린 기간, `wol` 블록이 없는 `provider: wol`, 음수 capacity, `minNodes > maxNodes` 등. CRD 스키마와 CEL 로 하고 webhook 은 두지 않는다. 풀 selector 겹침처럼 두 객체를 함께 봐야 하는 것은 지금처럼 Event 로 알린다.
+- [ ] **V1.2 `Failed` 복구** — 지금은 `kubectl patch --subresource=status` 로만 벗어난다.
+  - [ ] 늦게라도 Ready 가 된 노드는 컨트롤러가 `Ready` 로 편입한다.
+  - [ ] drain 이 제한 시간 안에 끝나지 않은 노드는 `Failed` 로 보내지 않고 `Ready` 로 돌린다.
+  - [ ] 나머지 실패는 운영자가 `onp.io/wake-now` 로 다시 시작한다. 끄기를 확인하지 못한 노드는 켜져 있을 수 있어 자동으로 풀지 않는다.
+
+**남에게 배포하기로 하면 할 것** (지금은 하지 않는다): `onp.io/v1` API 와 `Machine` 이름 결정(Cluster API 와 겹친다), 공개 이미지·차트와 릴리스 노트, 1.x 호환성 약속 문서, RC 기간. 다른 사용자가 없으면 필요하지 않다.
+
+**알고 두는 결함**: Machine 둘이 같은 Node 를 가리키고 둘 다 `Off` 이면 scale-up 이 하나를 고른 뒤 깨우는 중으로 본다. 건강한 다른 Machine 이 있어도 파드가 계속 Pending 이다(시뮬레이션에서 12시간). 설정이 잘못됐을 때만 생기고 `DuplicateNode` Event 로 보인다.
+
+---
+
 ## Phase 2 — 운영성
 
 - [ ] 배치 스케줄링 + bin-packing (여러 pending 파드 → 최소 노드 집합)
@@ -423,11 +439,9 @@
 - [ ] **IPMI provider** (full bidirectional: PowerOn / PowerOff / PowerStatus)
   - [ ] BMC provider 를 넣기 전에 Booting 중 `PowerOn` 재전송을 마지막 전송 시각 기준으로 제한한다. 지금은 reconcile 마다 보내 wake 한 번에 4~6번 나가고, 호출이 초 단위인 BMC 에서는 worker 하나가 막혀 다른 Machine 의 reconcile 이 늦어진다. 이미 켜진 시스템에 켜기 명령을 받으면 오류로 답하는 BMC 가 있을 수 있다(추정). 전송 시각을 `status` 에만 적으면 부족하다: 두 번째 reconcile 이 첫 번째 직후에 시작하면 캐시에 그 값이 아직 없다.
 - [ ] Prometheus / Grafana 샘플 대시보드
-- [ ] CRD validation webhook (capacity 음수, 충돌 selector, 잘못된 provider config 등)
-- [ ] 부트 실패 retry / backoff 정책
+- [ ] 부트 실패 자동 재시도 — 후보 순서, 동시 재시도 제한, `cooldown.scaleUp` 과 얽힌다. 부팅 실패가 잦을 때 다시 본다. 그 전에는 `wake-now` 로 다시 깨운다.
 - [ ] Dry-run 모드 (PowerOn/Off 호출 로깅만)
 - [ ] `provider.PowerOff` 활성화 — 무응답 노드 hard-cut fallback
-- [ ] `Machine` CRD rename 검토 (`PhysicalMachine` 등, Cluster API 충돌 회피)
 
 ---
 
@@ -437,7 +451,6 @@
 - [ ] **Script provider** (escape hatch — 사용자 정의 셸 스크립트)
 - [ ] 노드 OS 업데이트 윈도우 (꺼진 노드를 주기적으로 깨워 패치 적용 후 재차단)
 - [ ] Multi-cluster 지원 (선택)
-- [ ] e2e 테스트 자동화 (kind + 가상 노드)
 - [ ] 다중 서브넷 wol-agent 라우팅 (`Machine.spec.power.wol.subnet`)
 
 ---
@@ -450,4 +463,5 @@
 - **상태 머신 source of truth** 는 `Machine.status` (CRD-driven choreography). 컨트롤러 ↔ shutdown-agent 사이 직접 RPC 없음.
 - **Phase 1 끄기 경로**는 항상 `shutdown-agent` — `provider.PowerOff` 는 Phase 2 의 hard-cut fallback 용으로 인터페이스에만 자리.
 - **알려진 한계 — 노드 WoL (ONP Non-Goal)**: 검증 환경의 일부 NIC(Realtek RTL8125B)은 장시간 종료 후 WoL 매직 패킷에 응답하지 않는다. 정밀 진단(2026-06-15) 결과 노드 측 설정은 정상(WoL 무장 `g`, ASPM/EEE off, PCI·ACPI wakeup enabled, PME D3cold) — 원인은 장시간 S5 에서 이더넷 링크가 끊기는 것으로, **스위치 포트의 green-ethernet/EEE 가 1순위 의심**(이전 ErP 가설은 short-off 성공으로 폐기). ONP 송신/인증/boot-timeout 은 정상이며 불응답 시 `Failed` 로 안전 처리. 근본 해결은 스위치 EEE off 또는 독립 전원 경로(Intel NIC / Phase 2 IPMI provider).
+- **e2e 자동화는 두지 않는다** (2026-12-23): kind 와 envtest 는 이 저장소에 무겁다. 전원 사이클 전체와 차트 권한은 외부를 모킹한 `TestPowerCycle` 이 보고, 실제 API 서버와 하드웨어는 배포 뒤 실기로 확인한다.
 - **디자인 doc 권위 출처**: <https://www.industrialempathy.com/posts/design-docs-at-google/>
