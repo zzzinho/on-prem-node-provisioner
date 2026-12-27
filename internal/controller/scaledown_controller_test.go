@@ -158,7 +158,7 @@ func getSDMachine(t *testing.T, cl client.Client, name string) *v1alpha1.Machine
 }
 
 func drainNowSet(m *v1alpha1.Machine) bool {
-	return m.Annotations[v1alpha1.AnnotationDrainNow] == v1alpha1.AnnotationDrainNowValue
+	return drainRequested(m)
 }
 
 // assertEvent fails unless an event whose message contains reason was recorded.
@@ -651,7 +651,7 @@ func TestScaleDownGuardsUseFreshState(t *testing.T) {
 
 	// The API server already holds node-b's drain-now; the cache does not.
 	bDraining := b.DeepCopy()
-	bDraining.Annotations = map[string]string{v1alpha1.AnnotationDrainNow: v1alpha1.AnnotationDrainNowValue}
+	bDraining.Annotations = map[string]string{v1alpha1.AnnotationDrainNow: v1alpha1.AnnotationDrainNowWhenEmpty}
 	api := sdFakeClient(t, a.DeepCopy(), bDraining, pool.DeepCopy())
 	r, cl := newScaleDownReconciler(t, rec, clk, a, b, pool)
 	r.APIReader = api

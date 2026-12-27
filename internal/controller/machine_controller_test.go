@@ -63,7 +63,8 @@ func newScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-// machine builds a wol Machine in the given state with the given annotations.
+// machine builds a wol Machine in the given state with the given annotations. A
+// Draining one is an operator's drain, as startDraining records it.
 func machine(state v1alpha1.MachineState, annotations map[string]string) *v1alpha1.Machine {
 	m := &v1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{
@@ -79,6 +80,9 @@ func machine(state v1alpha1.MachineState, annotations map[string]string) *v1alph
 		},
 	}
 	m.Status.State = state
+	if state == v1alpha1.MachineStateDraining {
+		markDrainRunning(m, drainByOperator)
+	}
 	return m
 }
 
@@ -699,12 +703,15 @@ func TestReconcileReadyNodeRecoversClearsAnchor(t *testing.T) {
 	}
 }
 
-// normalPod returns a plain pod scheduled on the node, evictable by a drain.
+// normalPod returns a plain pod of a ReplicaSet scheduled on the node, evictable by
+// a drain.
 func normalPod(name, nodeName string) *corev1.Pod {
+	controller := true
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       corev1.PodSpec{NodeName: nodeName},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: "rs", Controller: &controller}}},
+		Spec:   corev1.PodSpec{NodeName: nodeName},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 }
 
@@ -1036,7 +1043,7 @@ func TestReconcileDrainingConfirmsEmptyWithAPI(t *testing.T) {
 // TestReconcileDrainingTimesOutUncordonsAndReturnsToReady: a drain that runs out
 // of time stops without evicting anything more: ONP's cordon is lifted and the
 // Machine is Ready again, with the timeout on its DrainSucceeded condition, dated
-// now even when the drain before timed out too.
+// now.
 func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	t.Parallel()
 
@@ -1050,7 +1057,7 @@ func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	start := metav1.NewTime(f.clock.Now())
 	m.Status.DrainStartTime = &start
 	yesterday := metav1.NewTime(time.Now().Add(-24 * time.Hour))
-	m.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDrainSucceeded, Status: metav1.ConditionFalse, Reason: reasonDrainTimeout, LastTransitionTime: yesterday}}
+	m.Status.Conditions[0].LastTransitionTime = yesterday
 	if err := f.cl.Status().Update(context.Background(), m); err != nil {
 		t.Fatalf("seed DrainStartTime: %v", err)
 	}
@@ -1118,52 +1125,57 @@ func doNotDisruptPod(name, nodeName string) *corev1.Pod {
 	return p
 }
 
-// TestReconcileDrainingSkipsDoNotDisruptPod: an unforced drain must not evict a
-// do-not-disrupt pod, and the pod keeps the node non-empty, so the Machine stays
-// Draining (until the drain times out) rather than powering off the node.
-func TestReconcileDrainingSkipsDoNotDisruptPod(t *testing.T) {
+// TestDrainEvictsOnlyWhatItMay: an operator's drain evicts the pods a controller
+// creates again. The others keep the node on: the Machine stays Draining, until the
+// timeout, unless drain.force gives them up.
+func TestDrainEvictsOnlyWhatItMay(t *testing.T) {
 	t.Parallel()
 
-	m := machine(v1alpha1.MachineStateDraining, nil)
-	start := metav1.NewTime(time.Now())
-	m.Status.DrainStartTime = &start
+	bare := normalPod("app", "node-a")
+	bare.OwnerReferences = nil
+	owned := normalPod("app", "node-a")
+	owned.OwnerReferences[0].Controller = nil
+	scratch := normalPod("app", "node-a")
+	scratch.Spec.Volumes = []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 
-	f := newFixture(t, m, onpCordonedReadyNode("node-a"), doNotDisruptPod("protected-1", "node-a"))
-	f.clock.Step(drainPollInterval) // past the cordon settle, so the eviction loop runs
-
-	res := f.reconcile(t)
-
-	if res.RequeueAfter != drainPollInterval {
-		t.Errorf("RequeueAfter = %v, want %v (protected pod blocks completion)", res.RequeueAfter, drainPollInterval)
+	tests := []struct {
+		name    string
+		pod     *corev1.Pod
+		force   bool
+		evicted bool
+	}{
+		{name: "a pod with an emptyDir volume is evicted", pod: scratch, evicted: true},
+		{name: "a do-not-disrupt pod is left alone", pod: doNotDisruptPod("app", "node-a")},
+		{name: "a do-not-disrupt pod is evicted under force", pod: doNotDisruptPod("app", "node-a"), force: true, evicted: true},
+		{name: "a pod without a controller is left alone", pod: bare},
+		{name: "a pod whose owner is not its controller is left alone", pod: owned},
+		{name: "a pod without a controller is evicted under force", pod: bare, force: true, evicted: true},
 	}
-	if len(f.evicted) != 0 {
-		t.Errorf("evicted = %v, want none (do-not-disrupt pod must not be evicted)", f.evicted)
-	}
-	if got := f.getMachine(t); got.Status.State != v1alpha1.MachineStateDraining {
-		t.Errorf("state = %q, want Draining (node not empty while protected pod runs)", got.Status.State)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-// TestReconcileDrainingForceEvictsDoNotDisruptPod: drain.force=true lifts the
-// do-not-disrupt exemption — the pod is evicted like any other workload.
-func TestReconcileDrainingForceEvictsDoNotDisruptPod(t *testing.T) {
-	t.Parallel()
+			m := machine(v1alpha1.MachineStateDraining, nil)
+			m.Labels = map[string]string{"pool": "a"}
+			start := metav1.NewTime(time.Now())
+			m.Status.DrainStartTime = &start
+			pool := nodePool("pool-a", map[string]string{"pool": "a"}, nil)
+			pool.Spec.Drain.Force = tt.force
+			f := newFixture(t, m, onpCordonedReadyNode("node-a"), pool, tt.pod.DeepCopy())
+			f.clock.Step(drainPollInterval) // past the cordon settle, so the eviction loop runs
 
-	m := machine(v1alpha1.MachineStateDraining, nil)
-	m.Labels = map[string]string{"pool": "a"}
-	start := metav1.NewTime(time.Now())
-	m.Status.DrainStartTime = &start
+			res := f.reconcile(t)
 
-	pool := nodePool("pool-a", map[string]string{"pool": "a"}, nil)
-	pool.Spec.Drain.Force = true
-
-	f := newFixture(t, m, onpCordonedReadyNode("node-a"), pool, doNotDisruptPod("protected-1", "node-a"))
-	f.clock.Step(drainPollInterval) // past the cordon settle
-
-	f.reconcile(t)
-
-	if len(f.evicted) != 1 || f.evicted[0] != "protected-1" {
-		t.Errorf("evicted = %v, want [protected-1] (force evicts do-not-disrupt pods)", f.evicted)
+			if got := len(f.evicted) == 1; got != tt.evicted {
+				t.Errorf("evicted = %v, want the pod evicted = %v", f.evicted, tt.evicted)
+			}
+			if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateDraining {
+				t.Errorf("state = %q, want Draining while the pod is on the node", got)
+			}
+			if res.RequeueAfter != drainPollInterval {
+				t.Errorf("RequeueAfter = %v, want %v", res.RequeueAfter, drainPollInterval)
+			}
+		})
 	}
 }
 

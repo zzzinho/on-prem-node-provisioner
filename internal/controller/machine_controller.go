@@ -73,6 +73,7 @@ const (
 	reasonCapacityDrift    = "CapacityDrift"
 	reasonPoolConflict     = "PoolConflict"
 	reasonDrainRefused     = "DrainRefused"
+	reasonScaleDownAborted = "ScaleDownAborted"
 	reasonDuplicateNode    = "DuplicateNode"
 	reasonReservedLabel    = "ReservedLabel"
 	reasonTemplateRejected = "TemplateRejected"
@@ -80,6 +81,14 @@ const (
 	reasonNodeDeleted      = "NodeDeleted"
 	reasonNodeRetained     = "NodeRetained"
 	reasonNodeDeleteFailed = "NodeDeleteFailed"
+)
+
+// Reasons of the DrainSucceeded condition while a drain runs (status Unknown).
+// They record who asked for it, and only an operator's drain may evict. Written
+// with the move into Draining, they survive a restart between any two writes.
+const (
+	drainByOperator  = "RequestedByOperator"
+	drainByScaleDown = "RequestedByScaleDown"
 )
 
 // duplicateNodeRecheck is how often a Machine held because another Machine
@@ -679,6 +688,11 @@ func (r *MachineReconciler) startDraining(ctx context.Context, m *v1alpha1.Machi
 	now := metav1.NewTime(r.Clock.Now())
 	m.Status.State = v1alpha1.MachineStateDraining
 	m.Status.DrainStartTime = &now
+	if operatorDrainRequested(m) {
+		markDrainRunning(m, drainByOperator)
+	} else {
+		markDrainRunning(m, drainByScaleDown)
+	}
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Draining: %w", m.Name, err)
 	}
@@ -730,16 +744,14 @@ func (r *MachineReconciler) reconcileNodeLost(ctx context.Context, m *v1alpha1.M
 }
 
 // reconcileDraining cordons the backing Node and evicts its workload, then moves
-// the Machine to ShuttingDown once the node is empty. On drain timeout it stops
-// — uncordon + Ready + Event — rather than force-evicting, per the
-// "조용히 데이터를 잃는 기본값은 만들지 않는다" default (DESIGN.md 3.3). The node stays
-// cordoned across Draining -> ShuttingDown -> Off; only the timeout path
-// uncordons.
+// the Machine to ShuttingDown once the node is empty. Only a drain an operator
+// asked for evicts: one ONP's scale-down started stops at the first workload pod.
+// On drain timeout it stops — uncordon + Ready + Event — rather than
+// force-evicting, per the "조용히 데이터를 잃는 기본값은 만들지 않는다" default
+// (DESIGN.md 3.3). The node stays cordoned across Draining -> ShuttingDown -> Off;
+// only a drain that stops uncordons.
 func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.Machine) (ctrl.Result, error) {
-	// The drain is under way, so the one-shot trigger has done its job. Clear it
-	// defensively in case startDraining's own cleanup patch failed: a drain-now that
-	// survives to Off would re-drain the node the next time it is woken to Ready.
-	if err := r.removeDrainAnnotation(ctx, m); err != nil {
+	if err := r.takeDrainRequest(ctx, m); err != nil {
 		return ctrl.Result{}, err
 	}
 	// startDraining refuses an always-on Node when a drain starts; a label added
@@ -750,8 +762,34 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 		return ctrl.Result{}, err
 	}
 	if alwaysOn {
-		return r.abortDrain(ctx, m)
+		return r.abortDrain(ctx, m, corev1.EventTypeWarning, reasonDrainRefused,
+			fmt.Sprintf("stopped draining Node %q: it is labeled %s=%s and must never be powered off; back to Ready",
+				m.Spec.NodeName, v1alpha1.LabelAlwaysOn, v1alpha1.LabelAlwaysOnValue))
 	}
+
+	// The node is empty for power-off once no workload pods remain — including any
+	// an unforced drain will not evict (do-not-disrupt, no controller). So a node
+	// carrying only such a pod never reads empty here; an operator's drain stalls
+	// until the timeout below stops it, rather than powering the node off with the
+	// pod still on it. Evicted pods still terminating count too, so power-off waits
+	// out their graceful shutdown.
+	workload, err := podsKeepingNodeOn(ctx, r.Client, m.Spec.NodeName)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("list workload pods on node %q: %w", m.Spec.NodeName, err)
+	}
+	// Before the timeout: a scale-down that stops has not failed to drain. Before
+	// the cordon: a stop whose status write failed must not cordon the node again.
+	if drainRequestedBy(m) != drainByOperator {
+		stop, err := r.scaleDownStop(ctx, m, workload)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if stop != "" {
+			return r.abortDrain(ctx, m, corev1.EventTypeNormal, reasonScaleDownAborted,
+				fmt.Sprintf("not powering off Node %q: %s; back to Ready without evicting anything", m.Spec.NodeName, stop))
+		}
+	}
+
 	timeout, force, err := r.drainPolicy(ctx, m)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -769,19 +807,21 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 		if !uncordoned {
 			cordon = "its cordon is not ONP's and was left as is"
 		}
+		left := ""
+		if len(workload) > 0 {
+			left = "; still on it: " + drainBlockers(workload, force)
+		}
 		// Nothing was powered off, so the node goes on serving; one that died during
-		// the drain takes the node-loss path from Ready. The condition is stamped
-		// afresh, so a second timeout says when it happened.
+		// the drain takes the node-loss path from Ready.
 		m.Status.State = v1alpha1.MachineStateReady
 		m.Status.DrainStartTime = nil
-		meta.RemoveStatusCondition(&m.Status.Conditions, v1alpha1.ConditionDrainSucceeded)
 		setCondition(m, v1alpha1.ConditionDrainSucceeded, metav1.ConditionFalse, reasonDrainTimeout,
-			fmt.Sprintf("Node %q did not drain within %s; %s", m.Spec.NodeName, timeout, cordon))
+			fmt.Sprintf("Node %q did not drain within %s; %s%s", m.Spec.NodeName, timeout, cordon, left))
 		if err := r.Status().Update(ctx, m); err != nil {
 			return ctrl.Result{}, fmt.Errorf("return machine %q to Ready after drain timeout: %w", m.Name, err)
 		}
 		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonDrainTimeout,
-			"Node %q did not drain within %s; %s; back to Ready", m.Spec.NodeName, timeout, cordon)
+			"Node %q did not drain within %s; %s; back to Ready%s", m.Spec.NodeName, timeout, cordon, left)
 		metrics.RecordDrainFailure(metrics.ReasonDrainTimeout)
 		return ctrl.Result{}, nil
 	}
@@ -800,17 +840,6 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 	// evict (a replacement could land right back) nor judge the node empty.
 	if wait := r.cordonSettleWait(m); wait > 0 {
 		return ctrl.Result{RequeueAfter: wait}, nil
-	}
-
-	// The node is empty for power-off once no workload pods remain — including any
-	// do-not-disrupt pods, which an unforced drain will not evict. So a node
-	// carrying only a do-not-disrupt pod never reads empty here; the drain stalls
-	// below until the timeout above stops it, rather than powering the node off
-	// with the protected pod still on it. Evicted pods still terminating count too,
-	// so power-off waits out their graceful shutdown.
-	workload, err := podsKeepingNodeOn(ctx, r.Client, m.Spec.NodeName)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("list workload pods on node %q: %w", m.Spec.NodeName, err)
 	}
 
 	if len(workload) == 0 {
@@ -840,9 +869,9 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 		return ctrl.Result{}, nil
 	}
 
-	// Evict only the drainable pods. do-not-disrupt pods are skipped (unless force),
-	// so they keep the node non-empty and the drain runs out the clock instead of
-	// disrupting them.
+	// Evict only the drainable pods. The others are skipped (unless force), so they
+	// keep the node non-empty and the drain runs out the clock instead of disrupting
+	// them.
 	for i := range workload {
 		if !isDrainable(&workload[i], force) {
 			continue
@@ -863,24 +892,60 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 	return ctrl.Result{RequeueAfter: drainPollInterval}, nil
 }
 
-// abortDrain stops a drain whose Node turned out to be always-on: it lifts the
-// cordon ONP placed and returns the Machine to Ready. Pods already evicted stay
-// evicted — the scheduler places them again — but nothing else is touched and
-// the node is never powered off.
-func (r *MachineReconciler) abortDrain(ctx context.Context, m *v1alpha1.Machine) (ctrl.Result, error) {
+// takeDrainRequest consumes a drain-now found on a Draining Machine. An operator's
+// on a drain that scale-down started makes the drain the operator's; that is saved
+// before the annotation goes, so a restart in between cannot lose the request. Any
+// other is a leftover of startDraining: kept until Off, it would drain the node
+// again on its next wake. A drain that does not say who asked for it was started by
+// 0.9.0 or earlier, whose scale-down left the operator's value too, so there the
+// leftover decides nothing and the drain does not evict.
+func (r *MachineReconciler) takeDrainRequest(ctx context.Context, m *v1alpha1.Machine) error {
+	if operatorDrainRequested(m) && drainRequestedBy(m) == drainByScaleDown {
+		now := metav1.NewTime(r.Clock.Now())
+		m.Status.DrainStartTime = &now // the operator's drain gets a whole timeout
+		markDrainRunning(m, drainByOperator)
+		if err := r.Status().Update(ctx, m); err != nil {
+			return fmt.Errorf("hand the drain of machine %q to the operator: %w", m.Name, err)
+		}
+	}
+	return r.removeDrainAnnotation(ctx, m)
+}
+
+// scaleDownStop says why a drain that ONP's scale-down started may not go on, or ""
+// when it may. Scale-down only takes empty nodes, so a workload pod — one that got
+// here before the cordon took hold — ends it. So does a node without its cordon once
+// the settle is over: an earlier stop got no further than the uncordon, or the cordon
+// never landed, and a cordon placed now would not have settled.
+func (r *MachineReconciler) scaleDownStop(ctx context.Context, m *v1alpha1.Machine, workload []corev1.Pod) (string, error) {
+	if len(workload) > 0 {
+		return fmt.Sprintf("it is not empty, pod %s/%s is on it", workload[0].Namespace, workload[0].Name), nil
+	}
+	if r.cordonSettleWait(m) > 0 {
+		return "", nil
+	}
+	node, err := backingNode(ctx, r.Client, m.Spec.NodeName)
+	if err != nil || node == nil || node.Spec.Unschedulable {
+		return "", err
+	}
+	return "it is empty but not cordoned, so a pod may be on its way to it", nil
+}
+
+// abortDrain stops a drain before any power-off: it lifts the cordon ONP placed and
+// returns the Machine to Ready, with reason and message on the DrainSucceeded
+// condition and in an Event. Pods already evicted stay evicted — the scheduler
+// places them again. The empty timer goes too, so the node has to be empty for the
+// whole consolidateAfter again.
+func (r *MachineReconciler) abortDrain(ctx context.Context, m *v1alpha1.Machine, eventtype, reason, message string) (ctrl.Result, error) {
 	if _, err := r.uncordonIfONPCordoned(ctx, m.Spec.NodeName); err != nil {
 		return ctrl.Result{}, err
 	}
 	m.Status.State = v1alpha1.MachineStateReady
-	m.Status.DrainStartTime = nil
-	setCondition(m, v1alpha1.ConditionDrainSucceeded, metav1.ConditionFalse, reasonDrainRefused,
-		fmt.Sprintf("Node %q is labeled %s=%s; drain stopped", m.Spec.NodeName, v1alpha1.LabelAlwaysOn, v1alpha1.LabelAlwaysOnValue))
+	m.Status.DrainStartTime, m.Status.EmptySince = nil, nil
+	setCondition(m, v1alpha1.ConditionDrainSucceeded, metav1.ConditionFalse, reason, message)
 	if err := r.Status().Update(ctx, m); err != nil {
-		return ctrl.Result{}, fmt.Errorf("return machine %q to Ready after refused drain: %w", m.Name, err)
+		return ctrl.Result{}, fmt.Errorf("return machine %q to Ready after a stopped drain: %w", m.Name, err)
 	}
-	r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonDrainRefused,
-		"stopped draining Node %q: it is labeled %s=%s and must never be powered off; back to Ready",
-		m.Spec.NodeName, v1alpha1.LabelAlwaysOn, v1alpha1.LabelAlwaysOnValue)
+	r.Recorder.Event(m, eventtype, reason, message)
 	return ctrl.Result{}, nil
 }
 
@@ -1329,9 +1394,9 @@ func evictViaSubResource(ctx context.Context, c client.Client, pod *corev1.Pod) 
 
 // isWorkload reports whether the pod keeps its node non-empty: a drain must clear
 // it before the node can power off, and the scale-down path counts it as occupying
-// the node. The exclusions match kubectl drain's defaults: DaemonSet-owned pods
-// (rescheduled to the node regardless), mirror/static pods (not API-managed),
-// and finished pods.
+// the node. Like kubectl drain --ignore-daemonsets it leaves out DaemonSet-owned
+// pods (rescheduled to the node regardless) and mirror/static pods (not
+// API-managed); finished pods do not count either.
 //
 // A terminating pod is still workload: it runs its graceful shutdown (preStop,
 // terminationGracePeriodSeconds) on this node until it is gone, so — like kubectl
@@ -1339,11 +1404,12 @@ func evictViaSubResource(ctx context.Context, c client.Client, pod *corev1.Pod) 
 // must not be powered off, until then. isDrainable keeps the drain from evicting
 // it a second time.
 //
-// A do-not-disrupt pod is still workload — it keeps the node non-empty, so
-// scale-down never targets its node and a drain never reports the node empty while
-// it runs. Whether a drain may *evict* it is a separate decision, made by
-// isDrainable: emptiness (this function) and evictability (isDrainable) diverge
-// precisely on do-not-disrupt, which is why they are two predicates, not one.
+// A pod an unforced drain will not evict (do-not-disrupt, no controller) is still
+// workload — it keeps the node non-empty, so scale-down never targets its node and
+// a drain never reports the node empty while it runs. Whether a drain may *evict*
+// it is a separate decision, made by isDrainable: emptiness (this function) and
+// evictability (isDrainable) diverge precisely on those pods, which is why they are
+// two predicates, not one.
 func isWorkload(pod *corev1.Pod) bool {
 	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 		return false
@@ -1365,11 +1431,15 @@ func ownedByDaemonSet(pod *corev1.Pod) bool {
 }
 
 // isDrainable reports whether a drain should evict the pod. It is the workload set
-// minus do-not-disrupt pods, which an unforced drain must not evict — so a node
-// carrying only a do-not-disrupt pod never empties and the drain times out
-// rather than disrupting the pod. force lifts the exemption: an operator who
-// sets drain.force has explicitly opted into evicting protected pods. A pod already
-// terminating has been evicted (or deleted) once; the drain just waits for it.
+// minus the pods an unforced drain must not evict: do-not-disrupt pods, and pods no
+// controller would create again. A node carrying only such a pod never empties, and
+// the drain times out rather than disrupting it. force lifts both exemptions: an
+// operator who sets drain.force has explicitly opted into evicting them. A pod
+// already terminating has been evicted (or deleted) once; the drain just waits for it.
+//
+// kubectl drain also refuses pods without a controller. Unlike it, a pod with an
+// emptyDir volume does not hold the drain: its controller starts it again elsewhere,
+// and cluster autoscalers commonly evict such pods too.
 func isDrainable(pod *corev1.Pod, force bool) bool {
 	if !isWorkload(pod) || pod.DeletionTimestamp != nil {
 		return false
@@ -1377,7 +1447,37 @@ func isDrainable(pod *corev1.Pod, force bool) bool {
 	if force {
 		return true
 	}
-	return !hasDoNotDisrupt(pod)
+	return hasController(pod) && !hasDoNotDisrupt(pod)
+}
+
+// hasController reports whether a controller owns the pod, and so replaces it once
+// it is evicted. A bare pod is gone for good.
+func hasController(pod *corev1.Pod) bool {
+	return metav1.GetControllerOfNoCopy(pod) != nil
+}
+
+// drainBlockers names the first few pods left on a node that did not drain, each
+// with what keeps it there.
+func drainBlockers(pods []corev1.Pod, force bool) string {
+	const named = 3
+	var out []string
+	for i := range pods {
+		if i == named {
+			out = append(out, fmt.Sprintf("%d more", len(pods)-named))
+			break
+		}
+		why := "no controller to create it again"
+		switch pod := &pods[i]; {
+		case pod.DeletionTimestamp != nil:
+			why = "still terminating"
+		case isDrainable(pod, force):
+			why = "eviction not granted, check its PodDisruptionBudget"
+		case hasDoNotDisrupt(pod):
+			why = "do-not-disrupt"
+		}
+		out = append(out, fmt.Sprintf("%s/%s (%s)", pods[i].Namespace, pods[i].Name, why))
+	}
+	return strings.Join(out, ", ")
 }
 
 // hasDoNotDisrupt reports whether the pod carries the do-not-disrupt annotation set
@@ -1441,13 +1541,14 @@ func wakeRequested(m *v1alpha1.Machine) bool {
 	return m.Annotations[v1alpha1.AnnotationWakeNow] == v1alpha1.AnnotationWakeNowValue
 }
 
-// removeDrainAnnotation strips the one-shot drain trigger via a patch so the
-// removal does not clobber concurrent spec edits, mirroring removeWakeAnnotation.
+// removeDrainAnnotation strips the one-shot drain trigger. The patch carries m's
+// resourceVersion: an operator may have just written drain-now=true over the value
+// m was read with, and that request must be seen, not deleted.
 func (r *MachineReconciler) removeDrainAnnotation(ctx context.Context, m *v1alpha1.Machine) error {
 	if _, ok := m.Annotations[v1alpha1.AnnotationDrainNow]; !ok {
 		return nil
 	}
-	patch := client.MergeFrom(m.DeepCopy())
+	patch := client.MergeFromWithOptions(m.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	delete(m.Annotations, v1alpha1.AnnotationDrainNow)
 	if err := r.Patch(ctx, m, patch); err != nil {
 		return fmt.Errorf("remove drain-now annotation from machine %q: %w", m.Name, err)
@@ -1455,10 +1556,32 @@ func (r *MachineReconciler) removeDrainAnnotation(ctx context.Context, m *v1alph
 	return nil
 }
 
-// drainRequested reports whether the drain-now annotation is set to its trigger
-// value.
+// drainRequested reports whether drain-now asks for a drain, set by an operator or
+// by ONP's own scale-down.
 func drainRequested(m *v1alpha1.Machine) bool {
+	return operatorDrainRequested(m) || m.Annotations[v1alpha1.AnnotationDrainNow] == v1alpha1.AnnotationDrainNowWhenEmpty
+}
+
+// operatorDrainRequested reports whether drain-now holds the operator's value, the
+// one that lets the drain evict pods.
+func operatorDrainRequested(m *v1alpha1.Machine) bool {
 	return m.Annotations[v1alpha1.AnnotationDrainNow] == v1alpha1.AnnotationDrainNowValue
+}
+
+// markDrainRunning records on a Draining Machine who asked for the drain, as
+// drainByOperator or drainByScaleDown.
+func markDrainRunning(m *v1alpha1.Machine, by string) {
+	setCondition(m, v1alpha1.ConditionDrainSucceeded, metav1.ConditionUnknown, by, "drain in progress")
+}
+
+// drainRequestedBy returns who asked for the drain under way, as markDrainRunning
+// recorded it. Anything else means it is not known.
+func drainRequestedBy(m *v1alpha1.Machine) string {
+	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionDrainSucceeded)
+	if c == nil {
+		return ""
+	}
+	return c.Reason
 }
 
 // stampNotReadySince records the instant a Ready Machine's Node was first seen

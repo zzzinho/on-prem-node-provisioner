@@ -46,11 +46,12 @@ const reasonScaleDown = "ScaleDown"
 const reasonScaleDownBlocked = "ScaleDownBlocked"
 
 // ScaleDownReconciler powers off idle nodes: when a Ready Machine in a WhenEmpty
-// pool has carried no evictable workload for the pool's consolidateAfter, it sets
-// the onp.io/drain-now annotation and lets MachineReconciler run the actual
+// pool has carried no workload for the pool's consolidateAfter, it sets the
+// onp.io/drain-now annotation and lets MachineReconciler run the actual
 // Ready -> Draining -> ShuttingDown -> Off path. Like ScaleUpReconciler it does
 // selection only — never draining or powering off directly — so the manual
-// (operator-set annotation) and automatic paths stay one code path.
+// (operator-set annotation) and automatic paths stay one code path. They differ in
+// the annotation's value alone: the automatic drain evicts nothing.
 //
 // It is the mirror of the scale-up path: scale-up wakes a node for a pending pod;
 // scale-down powers one off once it is empty. Besides empty-detection, the
@@ -231,7 +232,8 @@ func (r *ScaleDownReconciler) triggerScaleDown(ctx context.Context, m *v1alpha1.
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if self := memberNamed(members, m.Name); self == nil || self.Status.State != v1alpha1.MachineStateReady || drainRequested(self) {
+	self := memberNamed(members, m.Name)
+	if self == nil || self.Status.State != v1alpha1.MachineStateReady || drainRequested(self) {
 		// The cache was behind: this Machine already left Ready, left the pool, or was
 		// already asked to drain. Its own watch event will bring it back if needed.
 		return ctrl.Result{}, nil
@@ -290,7 +292,7 @@ func (r *ScaleDownReconciler) triggerScaleDown(ctx context.Context, m *v1alpha1.
 	if err := r.stampScaleDown(ctx, pool); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.requestDrain(ctx, m); err != nil {
+	if err := r.requestDrain(ctx, self); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonScaleDown,
@@ -358,14 +360,15 @@ func (r *ScaleDownReconciler) clearEmptySince(ctx context.Context, m *v1alpha1.M
 	return nil
 }
 
-// requestDrain sets the one-shot drain-now annotation via a merge patch so it
-// does not clobber concurrent spec edits, mirroring ScaleUpReconciler.requestWake.
+// requestDrain sets the one-shot drain-now annotation to the value of a drain that
+// evicts nothing. The patch carries m's resourceVersion, so it cannot overwrite an
+// operator's drain-now=true written since m was read.
 func (r *ScaleDownReconciler) requestDrain(ctx context.Context, m *v1alpha1.Machine) error {
-	patch := client.MergeFrom(m.DeepCopy())
+	patch := client.MergeFromWithOptions(m.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if m.Annotations == nil {
 		m.Annotations = map[string]string{}
 	}
-	m.Annotations[v1alpha1.AnnotationDrainNow] = v1alpha1.AnnotationDrainNowValue
+	m.Annotations[v1alpha1.AnnotationDrainNow] = v1alpha1.AnnotationDrainNowWhenEmpty
 	if err := r.Patch(ctx, m, patch); err != nil {
 		return fmt.Errorf("set drain-now annotation on machine %q: %w", m.Name, err)
 	}
