@@ -455,7 +455,7 @@ Each of the three components has a different set of permissions. Every permissio
 Operators must be able to observe ONP's behavior from the outside. ONP exposes it through three channels.
 
 **Metrics (`/metrics`, Prometheus-compatible)**
-- `onp_nodes_total{pool, state}`: number of nodes by pool and state (gauge, collected at scrape time). Each pool exports all 6 states, zeros included, so that a "0 nodes Ready" alert does not evaluate to an empty result. A Machine in no pool has `pool="<none>"`, and one that matches several pools has `pool="<conflict>"`.
+- `onp_machines{pool, state}`: number of Machines by pool and state (gauge, collected at scrape time). Each pool exports all 6 states, zeros included, so that a "0 nodes Ready" alert does not evaluate to an empty result. A Machine in no pool has `pool="<none>"`, and one that matches several pools has `pool="<conflict>"`.
 - `onp_scale_up_latency_seconds`: from an accepted power-on (`Booting`) to Node Ready (histogram).
 - `onp_power_on_total{provider, result}`: counter of power-on commands issued. (Its counterpart, `onp_power_off_total`, does not exist in Phase 1. The power-off path is not `provider.PowerOff` but a local `poweroff` by shutdown-agent, so the agent emits a `PoweringOff` Event. We will add the metric in Phase 2, when provider-based hard cuts arrive.)
 - `onp_drain_failure_total{reason}`: number of times a drain or shutdown did not finish cleanly, as a counter by reason (`drain_timeout` | `shutdown_timeout`).

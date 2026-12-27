@@ -455,7 +455,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 운영자가 ONP 의 행동을 외부에서 관찰할 수 있어야 한다. 세 채널로 노출한다.
 
 **Metrics (`/metrics`, Prometheus 호환)**
-- `onp_nodes_total{pool, state}` — 풀별 상태별 노드 수 (gauge, scrape 시점 collector). 각 풀은 6개 상태를 0 포함해 모두 내보내 "Ready 0대" 알람이 빈 결과가 되지 않는다. 풀에 속하지 않으면 `pool="<none>"`, 여러 풀에 매칭되면 `pool="<conflict>"`.
+- `onp_machines{pool, state}` — 풀별 상태별 Machine 수 (gauge, scrape 시점 collector). 각 풀은 6개 상태를 0 포함해 모두 내보내 "Ready 0대" 알람이 빈 결과가 되지 않는다. 풀에 속하지 않으면 `pool="<none>"`, 여러 풀에 매칭되면 `pool="<conflict>"`.
 - `onp_scale_up_latency_seconds` — 전원 켜기 수락(`Booting`) → Node Ready 까지 (histogram).
 - `onp_power_on_total{provider, result}` — 전원 켜기 명령 발행 카운터. (대칭인 `onp_power_off_total` 은 Phase 1 에 없다 — 끄기 경로가 `provider.PowerOff` 가 아니라 shutdown-agent 의 로컬 `poweroff` 라, agent 가 `PoweringOff` Event 를 발행한다. provider 기반 hard-cut 이 들어오는 Phase 2 에서 추가.)
 - `onp_drain_failure_total{reason}` — drain/shutdown 이 깨끗이 끝나지 못한 횟수, 사유별 카운터 (`drain_timeout` | `shutdown_timeout`).

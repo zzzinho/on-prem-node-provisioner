@@ -33,7 +33,11 @@ Images:
 
 3) Try it. First check that the node wakes by Wake-on-LAN at all (step 1 of the
    README's quick start): if it does not, someone has to power it on by hand.
-   Then power it off. ONP evicts its pods first, and their emptyDir data is lost:
+   Then check that a shutdown-agent runs on the node, since it does the power-off:
+
+     kubectl -n {{ .Release.Namespace }} get pods -o wide --field-selector spec.nodeName=<node>
+
+   Power the node off. ONP evicts its pods first, and their emptyDir data is lost:
 
      kubectl annotate machine <name> onp.zzzinho.github.io/drain-now=true
      kubectl get machines -w

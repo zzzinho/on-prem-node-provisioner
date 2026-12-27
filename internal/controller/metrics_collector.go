@@ -13,10 +13,10 @@ import (
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
 
-// poolUnassigned is the onp_nodes_total pool label for a Machine matching no pool.
+// poolUnassigned is the onp_machines pool label for a Machine matching no pool.
 const poolUnassigned = "<none>"
 
-// poolConflicted is the onp_nodes_total pool label for a Machine matching more
+// poolConflicted is the onp_machines pool label for a Machine matching more
 // than one pool, which belongs to none of them until the overlap is resolved.
 const poolConflicted = "<conflict>"
 
@@ -31,7 +31,7 @@ var machineStates = []v1alpha1.MachineState{
 	v1alpha1.MachineStateFailed,
 }
 
-// StateCollector exposes the two current-state gauges — onp_nodes_total{pool,state}
+// StateCollector exposes the two current-state gauges — onp_machines{pool,state}
 // and onp_pending_unschedulable — by listing live objects at scrape time rather
 // than tracking deltas in reconcilers. Computing at scrape keeps the gauges
 // correct without the controller mirroring every state change, and never leaves a
@@ -39,7 +39,7 @@ var machineStates = []v1alpha1.MachineState{
 // so a scrape is in-memory, not an API round-trip.
 type StateCollector struct {
 	client               client.Client
-	nodesTotal           *prometheus.Desc
+	machines             *prometheus.Desc
 	pendingUnschedulable *prometheus.Desc
 }
 
@@ -48,8 +48,8 @@ type StateCollector struct {
 func NewStateCollector(c client.Client) *StateCollector {
 	return &StateCollector{
 		client: c,
-		nodesTotal: prometheus.NewDesc(
-			"onp_nodes_total",
+		machines: prometheus.NewDesc(
+			"onp_machines",
 			"Number of Machines by pool and lifecycle state.",
 			[]string{"pool", "state"}, nil,
 		),
@@ -63,7 +63,7 @@ func NewStateCollector(c client.Client) *StateCollector {
 
 // Describe implements prometheus.Collector.
 func (c *StateCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- c.nodesTotal
+	ch <- c.machines
 	ch <- c.pendingUnschedulable
 }
 
@@ -72,19 +72,19 @@ func (c *StateCollector) Describe(ch chan<- *prometheus.Desc) {
 // empty cache at startup does not break scraping.
 func (c *StateCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx := context.Background()
-	c.collectNodes(ctx, ch)
+	c.collectMachines(ctx, ch)
 	c.collectPending(ctx, ch)
 }
 
-func (c *StateCollector) collectNodes(ctx context.Context, ch chan<- prometheus.Metric) {
+func (c *StateCollector) collectMachines(ctx context.Context, ch chan<- prometheus.Metric) {
 	var pools v1alpha1.NodePoolList
 	if err := c.client.List(ctx, &pools); err != nil {
-		log.FromContext(ctx).Error(err, "metrics: list nodepools for onp_nodes_total")
+		log.FromContext(ctx).Error(err, "metrics: list nodepools for onp_machines")
 		return
 	}
 	var machines v1alpha1.MachineList
 	if err := c.client.List(ctx, &machines); err != nil {
-		log.FromContext(ctx).Error(err, "metrics: list machines for onp_nodes_total")
+		log.FromContext(ctx).Error(err, "metrics: list machines for onp_machines")
 		return
 	}
 
@@ -104,7 +104,7 @@ func (c *StateCollector) collectNodes(ctx context.Context, ch chan<- prometheus.
 		counts[key{poolLabel(m, pools.Items), state}]++
 	}
 	for k, v := range counts {
-		ch <- prometheus.MustNewConstMetric(c.nodesTotal, prometheus.GaugeValue, float64(v), k.pool, k.state)
+		ch <- prometheus.MustNewConstMetric(c.machines, prometheus.GaugeValue, float64(v), k.pool, k.state)
 	}
 }
 

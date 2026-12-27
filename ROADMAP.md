@@ -3,7 +3,7 @@
 **ONP (On-Prem Node Provisioner)** — pending 파드의 spec 을 보고 적합한 on-prem 물리 노드를 Wake-on-LAN 으로 깨우고, 비면 안전하게 drain 후 전원을 끄는 Kubernetes 컨트롤러. 전원 제어는 pluggable (Phase 1 = WoL, 이후 IPMI/Redfish 확장 예정).
 
 > 자세한 설계는 [`docs/DESIGN.md`](docs/DESIGN.md), 코드 작성 가이드는 [`CLAUDE.md`](CLAUDE.md) 참조.
-> 완료 항목의 `onp.io` 는 그때의 이름이다. 지금 API 그룹과 라벨·어노테이션 접두사는 `onp.zzzinho.github.io` 다.
+> 완료 항목의 `onp.io` 는 그때의 이름이다. 지금 API 그룹과 라벨·어노테이션 접두사는 `onp.zzzinho.github.io` 다. `onp_nodes_total` 메트릭은 `onp_machines` 가 됐다.
 
 ---
 
