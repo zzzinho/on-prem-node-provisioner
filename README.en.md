@@ -265,6 +265,7 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `wolAgent.auth.existingSecret` | `""` | Use this for a Secret that you created yourself (key `token`). Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set this value there. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | Nodes that run the shutdown-agent. |
 | `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | Nodes that run the controller and the wol-agent. |
+| `placement.tolerations` | the two control plane taints | Tolerations of the controller and the wol-agent. Add any other taint of your always-on nodes here. With `operator: Exists` and no `key`, the controller does not move away from a dead node. |
 
 All values are in [`charts/onp/values.yaml`](charts/onp/values.yaml).
 
@@ -358,6 +359,7 @@ Helm values that changed in this version:
 
 - `wolAgent.listenAddr` is gone. If you set it, remove it and use only `wolAgent.port`.
 - `namespace.create` and `namespace.podSecurityEnforce` are gone. Create the namespace with `--create-namespace` or `kubectl create namespace`, and add the PSA label yourself. If you used `namespace.create: true`, `helm uninstall` or an Argo CD prune also deletes the namespace and the Secrets in it. Back them up first, and sync with prune turned off in Argo CD.
+- The default of `placement.tolerations` changed from `operator: Exists` to the two control plane taints. If your always-on nodes have taints of your own, add them to this value.
 
 If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
 

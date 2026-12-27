@@ -265,6 +265,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값을 지정하세요. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | shutdown-agent 배치 대상. |
 | `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | 컨트롤러와 wol-agent 배치 대상. |
+| `placement.tolerations` | 컨트롤 플레인 taint 2개 | 컨트롤러와 wol-agent 의 toleration. 항상 켜진 노드에 다른 taint 가 있으면 여기에 더합니다. `key` 없는 `operator: Exists` 를 넣으면 노드가 죽어도 컨트롤러가 옮겨 가지 않습니다. |
 
 전체 값은 [`charts/onp/values.yaml`](charts/onp/values.yaml) 에 있습니다.
 
@@ -358,6 +359,7 @@ helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string imag
 
 - `wolAgent.listenAddr` 는 없어졌습니다. 지정했다면 지우고 `wolAgent.port` 만 씁니다.
 - `namespace.create` 와 `namespace.podSecurityEnforce` 는 없어졌습니다. 네임스페이스는 `--create-namespace` 나 `kubectl create namespace` 로 만들고 PSA 라벨을 직접 답니다. `namespace.create: true` 였다면 `helm uninstall` 이나 Argo CD 의 prune 이 네임스페이스와 그 안의 Secret 까지 지웁니다. 먼저 백업하고, Argo CD 는 prune 을 끄고 sync 합니다.
+- `placement.tolerations` 의 기본값이 `operator: Exists` 에서 컨트롤 플레인 taint 2개로 바뀌었습니다. 항상 켜진 노드에 직접 단 taint 가 있으면 이 값에 더합니다.
 
 2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
 

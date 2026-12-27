@@ -101,8 +101,14 @@ shutdownAgent:
 placement:
   nodeSelector:
     onp.zzzinho.github.io/always-on: "true"
+  # Only the control-plane taints. A bare `operator: Exists` would also tolerate
+  # not-ready and unreachable, and the controller would stay on a dead node
+  # instead of being evicted and started elsewhere. Add your own taints here.
   tolerations:
-    - operator: Exists
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+    - key: node-role.kubernetes.io/master
+      operator: Exists
 
 # The release namespace must permit the privileged shutdown-agent DaemonSet. The
 # chart does not create or label it: Helm stores the release in the namespace
