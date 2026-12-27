@@ -388,6 +388,41 @@ func TestHalfStoppedScaleDownDoesNotGoOn(t *testing.T) {
 	r.wantStates(stDraining, stReady)
 }
 
+// TestStoppedScaleDownLiftsACordonTheCacheMissed: a pod that arrives right behind the
+// cordon stops the scale-down while the Node cache still shows the node as it was. The
+// cordon is lifted all the same, or the Ready Machine's node would take no more pods.
+func TestStoppedScaleDownLiftsACordonTheCacheMissed(t *testing.T) {
+	t.Parallel()
+
+	r := newDrainRun(t, false, drainingMachine(drainByScaleDown, 0), readyNode("a"))
+	stale := r.node()
+	r.machines.Client = interceptor.NewClient(r.machines.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if node, ok := obj.(*corev1.Node); ok {
+				stale.DeepCopyInto(node)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	sawCordon := false
+	r.once = func(_ *v1alpha1.Machine, node *corev1.Node) bool {
+		if sawCordon = node.Spec.Unschedulable; sawCordon {
+			r.podArrives()
+		}
+		return sawCordon
+	}
+	r.run(time.Minute)
+
+	if !sawCordon {
+		t.Fatal("the node was never cordoned, so nothing was tested")
+	}
+	r.wantStates(stDraining, stReady)
+	if r.node().Spec.Unschedulable {
+		t.Error("node is still cordoned while its Machine is Ready")
+	}
+}
+
 // TestDrainTimeoutNamesWhatIsLeft: a drain that ran out of time says which pods kept
 // the node on, and why each one stayed.
 func TestDrainTimeoutNamesWhatIsLeft(t *testing.T) {

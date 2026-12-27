@@ -1061,7 +1061,7 @@ func TestReconcileDrainingTimesOutUncordonsAndReturnsToReady(t *testing.T) {
 	if err := f.cl.Status().Update(context.Background(), m); err != nil {
 		t.Fatalf("seed DrainStartTime: %v", err)
 	}
-	if _, err := f.r.setCordon(context.Background(), "node-a", true); err != nil {
+	if _, err := f.r.cordon(context.Background(), "node-a"); err != nil {
 		t.Fatalf("pre-cordon node: %v", err)
 	}
 	f.clock.Step(61 * time.Second)

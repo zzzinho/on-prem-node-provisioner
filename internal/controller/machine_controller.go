@@ -826,7 +826,7 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 		return ctrl.Result{}, nil
 	}
 
-	cordoned, err := r.setCordon(ctx, m.Spec.NodeName, true)
+	cordoned, err := r.cordon(ctx, m.Spec.NodeName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1235,19 +1235,17 @@ func mergeTaint(taints []corev1.Taint, t corev1.Taint) ([]corev1.Taint, bool) {
 	return append(taints, t), true
 }
 
-// setCordon patches the Node's spec.unschedulable to the given value, stamping or
-// clearing the onp.io/cordoned-by-onp marker so a later wake can tell ONP's cordon
-// from an operator's. A missing Node is not an error: the cordon target may have
-// gone away, in which case there is nothing to drain.
+// cordon marks the Node unschedulable, stamping the onp.io/cordoned-by-onp marker so
+// a later uncordon can tell ONP's cordon from an operator's. It returns whether it
+// did. A missing Node is not an error: the cordon target may have gone away, in which
+// case there is nothing to drain.
 //
 // Cordon only claims a cordon ONP actually places. If the node is already
 // unschedulable — an operator cordoned it, or ONP did on a prior reconcile — it is
 // left untouched and the marker is not stamped: a cordon ONP did not transition
 // must never be auto-uncordoned on a later wake. The drain proceeds regardless,
-// since the node being unschedulable is all the drain needs. Uncordon clears the
-// state and drops the marker; callers gate it on the marker (uncordonIfONPCordoned)
-// so an operator's manual cordon is never lifted.
-func (r *MachineReconciler) setCordon(ctx context.Context, nodeName string, unschedulable bool) (bool, error) {
+// since the node being unschedulable is all the drain needs.
+func (r *MachineReconciler) cordon(ctx context.Context, nodeName string) (bool, error) {
 	if nodeName == "" {
 		return false, nil
 	}
@@ -1258,34 +1256,17 @@ func (r *MachineReconciler) setCordon(ctx context.Context, nodeName string, unsc
 		}
 		return false, fmt.Errorf("get node %q to cordon: %w", nodeName, err)
 	}
-
-	if unschedulable {
-		if node.Spec.Unschedulable {
-			// Already cordoned (operator's, or ours from a prior reconcile). Do not
-			// claim it by stamping the marker.
-			return false, nil
-		}
-		patch := client.MergeFrom(node.DeepCopy())
-		node.Spec.Unschedulable = true
-		if node.Annotations == nil {
-			node.Annotations = map[string]string{}
-		}
-		node.Annotations[v1alpha1.AnnotationCordonedByONP] = "true"
-		if err := r.Patch(ctx, &node, patch); err != nil {
-			return false, fmt.Errorf("cordon node %q: %w", nodeName, err)
-		}
-		return true, nil
-	}
-
-	_, marked := node.Annotations[v1alpha1.AnnotationCordonedByONP]
-	if !node.Spec.Unschedulable && !marked {
+	if node.Spec.Unschedulable {
 		return false, nil
 	}
 	patch := client.MergeFrom(node.DeepCopy())
-	node.Spec.Unschedulable = false
-	delete(node.Annotations, v1alpha1.AnnotationCordonedByONP)
+	node.Spec.Unschedulable = true
+	if node.Annotations == nil {
+		node.Annotations = map[string]string{}
+	}
+	node.Annotations[v1alpha1.AnnotationCordonedByONP] = "true"
 	if err := r.Patch(ctx, &node, patch); err != nil {
-		return false, fmt.Errorf("uncordon node %q: %w", nodeName, err)
+		return false, fmt.Errorf("cordon node %q: %w", nodeName, err)
 	}
 	return true, nil
 }
@@ -1308,17 +1289,20 @@ func (r *MachineReconciler) dropStaleCordonMarker(ctx context.Context, nodeName 
 	return nil
 }
 
-// uncordonIfONPCordoned lifts a cordon ONP placed during a prior scale-down, so a
-// node brought back into service is schedulable again. It uncordons only nodes
-// carrying the onp.io/cordoned-by-onp marker, leaving an operator's manual cordon
-// untouched. It returns whether it uncordoned, so the caller can emit an Event. A
-// missing Node is not an error.
+// uncordonIfONPCordoned lifts a cordon ONP placed during a scale-down, so a node
+// that goes on serving is schedulable again. It uncordons only nodes carrying the
+// onp.io/cordoned-by-onp marker, leaving an operator's manual cordon untouched. It
+// returns whether it uncordoned, so the caller can emit an Event. A missing Node is
+// not an error.
+//
+// It reads the API server: a drain can stop right after its cordon, before the cache
+// shows the marker, and nothing lifts a cordon left on a Ready Machine's node.
 func (r *MachineReconciler) uncordonIfONPCordoned(ctx context.Context, nodeName string) (bool, error) {
 	if nodeName == "" {
 		return false, nil
 	}
 	var node corev1.Node
-	if err := r.Get(ctx, types.NamespacedName{Name: nodeName}, &node); err != nil {
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: nodeName}, &node); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
@@ -1327,8 +1311,11 @@ func (r *MachineReconciler) uncordonIfONPCordoned(ctx context.Context, nodeName 
 	if _, marked := node.Annotations[v1alpha1.AnnotationCordonedByONP]; !marked {
 		return false, nil
 	}
-	if _, err := r.setCordon(ctx, nodeName, false); err != nil {
-		return false, err
+	patch := client.MergeFrom(node.DeepCopy())
+	node.Spec.Unschedulable = false
+	delete(node.Annotations, v1alpha1.AnnotationCordonedByONP)
+	if err := r.Patch(ctx, &node, patch); err != nil {
+		return false, fmt.Errorf("uncordon node %q: %w", nodeName, err)
 	}
 	return true, nil
 }
