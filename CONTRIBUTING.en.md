@@ -40,6 +40,8 @@ go test -race ./...
 helm lint charts/onp
 ```
 
+CI also runs `govulncheck` and checks that the three images build for linux/amd64 and linux/arm64, without pushing them. To check the builds on your machine, run `make docker-check`.
+
 ## Generated files
 
 If you change an API type (`api/v1alpha1/*_types.go`) or an RBAC marker (`// +kubebuilder:rbac:`), regenerate the files and include them in the same commit.
@@ -75,6 +77,25 @@ If you change the controller's RBAC, keep the rules in `config/rbac/role.yaml` a
 If you change a document, update both the Korean and the English version. If one of the languages is difficult for you, say so in the PR.
 
 For tests that need real hardware (WoL wake, power-off), see the scenarios in [`docs/e2e/`](docs/e2e/README.md) (Korean). You can open a PR without testing on real hardware. State in the description what the unit tests cover.
+
+## Releases
+
+A maintainer follows these steps.
+
+1. Open a PR that raises `version` and `appVersion` in `charts/onp/Chart.yaml` to the same new version, and merge it into `main`.
+2. Create the tag `v<version>` on the merged commit and push it.
+
+   ```bash
+   git switch main && git pull
+   git tag v1.2.3
+   git push origin v1.2.3
+   ```
+
+3. [`release.yml`](.github/workflows/release.yml) checks the tag and runs CI. Then it pushes the three images to `ghcr.io/zzzinho/<name>:<version>` and the chart to `oci://ghcr.io/zzzinho/charts/onp`, and it creates a GitHub Release. If the tag differs from the chart version, or the tagged commit is not on `main`, the workflow fails and publishes nothing.
+
+If a release fails partway, re-run the failed jobs on the Actions page. The workflow skips images and charts that are already published and never overwrites them. If you must change the code, do not move the tag. Release a new version.
+
+**After you publish the packages for the first time**, make them public. A new GHCR package is private, so other people cannot pull it. For each of the four packages (`onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, and `charts/onp`), open Package settings, select Change visibility, and select Public. You cannot make a public package private again ([GitHub documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
 
 ## Security issues
 
