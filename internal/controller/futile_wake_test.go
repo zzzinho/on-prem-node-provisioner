@@ -19,12 +19,16 @@ import (
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
 
-// newRefusedCycle is newCycle with a scheduler that places the pending pod on no
-// node, in a pool that powers a node off once it has been empty for after.
-func newRefusedCycle(t *testing.T, after time.Duration) *cycle {
+// largerNode is a second Machine for a cycle, which fit prefers less than cycleNode.
+const largerNode = "node-b"
+
+// newRefusedCycle is newCycle with a scheduler that places the pending pod on none of
+// the refused nodes, in a pool that powers a node off once it has been empty for after.
+// Its pod runs on when it is placed.
+func newRefusedCycle(t *testing.T, after time.Duration, refused ...string) *cycle {
 	t.Helper()
-	c := newCycle(t, false, nil)
-	c.refuses = true
+	c := newCycle(t, false, func(context.Context, client.Client) error { return nil })
+	c.refused = refused
 
 	var pool v1alpha1.NodePool
 	if err := c.raw.Get(context.Background(), types.NamespacedName{Name: "edge"}, &pool); err != nil {
@@ -70,9 +74,9 @@ func (c *cycle) run(d time.Duration) []string {
 	return events
 }
 
-func (c *cycle) boots() int {
+func (c *cycle) boots(machine string) int {
 	n := 0
-	for _, s := range c.states {
+	for _, s := range c.states[machine] {
 		if s == stBooting {
 			n++
 		}
@@ -80,40 +84,106 @@ func (c *cycle) boots() int {
 	return n
 }
 
+// addLargerNode adds a Machine to the pool, which wakes maxNodes of them at most.
+func (c *cycle) addLargerNode(maxNodes *int32) {
+	c.t.Helper()
+	ctx := context.Background()
+	if err := c.raw.Create(ctx, scaleMachine(largerNode, sdLabels, "8", "8Gi", stOff)); err != nil {
+		c.t.Fatalf("create machine: %v", err)
+	}
+	var pool v1alpha1.NodePool
+	if err := c.raw.Get(ctx, types.NamespacedName{Name: "edge"}, &pool); err != nil {
+		c.t.Fatalf("get pool: %v", err)
+	}
+	pool.Spec.MaxNodes = maxNodes
+	if err := c.raw.Update(ctx, &pool); err != nil {
+		c.t.Fatalf("set maxNodes: %v", err)
+	}
+}
+
 // TestPodNoNodeTakesDoesNotCyclePower runs all four reconcilers for days around a
-// pod that fits the Machine by every rule ONP knows, and that the scheduler never
-// places. The waits after each futile wake are 1, 2, 4, 8, 16 and then 24 hours, so
-// the node boots about 0, 1, 3, 7, 15, 31, 55 and 79 hours in.
+// pod that fits every Machine by the rules ONP knows, and that the scheduler never
+// places. The waits after each futile wake of a Machine are 1, 2, 4, 8, 16 and then 24
+// hours, so each boots about 0, 1, 3, 7, 15, 31, 55 and 79 hours in.
 func TestPodNoNodeTakesDoesNotCyclePower(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name  string
 		after time.Duration
+		nodes []string
 	}{
-		{"node powered off a while after it settled", idleWindow},
-		{"node powered off the moment it settled", 0},
+		{"node powered off a while after it settled", idleWindow, []string{cycleNode}},
+		{"node powered off the moment it settled", 0, []string{cycleNode}},
+		{"two nodes", idleWindow, []string{cycleNode, largerNode}},
+		{"two nodes powered off the moment they settled", 0, []string{cycleNode, largerNode}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			c := newRefusedCycle(t, tt.after)
-			events := c.run(24 * time.Hour)
-			if got := c.boots(); got != 5 {
-				t.Errorf("node booted %d times in 24 hours, want 5", got)
+			c := newRefusedCycle(t, tt.after, tt.nodes...)
+			if len(tt.nodes) > 1 {
+				c.addLargerNode(nil)
 			}
-			if !eventWith(events, corev1.EventTypeWarning, reasonScaleUpFutile, `"`+cycleNode+`"`) {
-				t.Errorf("no %s Warning names the Machine that was up for nothing", reasonScaleUpFutile)
+			events := c.run(24 * time.Hour)
+			for _, node := range tt.nodes {
+				if got := c.boots(node); got != 5 {
+					t.Errorf("%s booted %d times in 24 hours, want 5", node, got)
+				}
+			}
+			if !eventWith(events, append(tt.nodes, corev1.EventTypeWarning, reasonScaleUpFutile)...) {
+				t.Errorf("no %s Warning names all of %v, which were up for nothing", reasonScaleUpFutile, tt.nodes)
 			}
 			c.run(72 * time.Hour)
-			if got := c.boots(); got != 8 {
-				t.Errorf("node booted %d times in 96 hours, want 8", got)
-			}
-			if last := c.states[len(c.states)-1]; last != stOff {
-				t.Errorf("Machine ends up %s, want Off", last)
+			for _, node := range tt.nodes {
+				if got := c.boots(node); got != 8 {
+					t.Errorf("%s booted %d times in 96 hours, want 8", node, got)
+				}
+				if last := c.state(node); last != stOff {
+					t.Errorf("%s ends up %s, want Off", node, last)
+				}
 			}
 			for _, err := range c.replay.errs {
 				t.Errorf("reconcile error: %v", err)
+			}
+		})
+	}
+}
+
+// TestPodOneNodeTakesGetsThatNode: a pod the scheduler places on the larger of two
+// nodes only, for a reason ONP does not know, wakes the smaller once and then gets the
+// larger.
+func TestPodOneNodeTakesGetsThatNode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		maxNodes int32
+		after    time.Duration
+	}{
+		{"both nodes may be on at once", 2, idleWindow},
+		{"the smaller node must go off first", 1, idleWindow},
+		{"the smaller node goes off after its wait is over", 1, 90 * time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newRefusedCycle(t, tt.after, cycleNode)
+			c.addLargerNode(&tt.maxNodes)
+			events := c.run(24 * time.Hour)
+
+			var pod corev1.Pod
+			if err := c.raw.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "p"}, &pod); err != nil {
+				t.Fatalf("get pod: %v", err)
+			}
+			if pod.Spec.NodeName != largerNode {
+				t.Errorf("pod is on node %q, want %q", pod.Spec.NodeName, largerNode)
+			}
+			if small, large := c.boots(cycleNode), c.boots(largerNode); small != 1 || large != 1 {
+				t.Errorf("the smaller node booted %d times and the larger %d, want 1 and 1", small, large)
+			}
+			if eventWith(events, reasonScaleUpFutile) {
+				t.Errorf("%s sent while a Machine was left to try", reasonScaleUpFutile)
 			}
 		})
 	}
@@ -124,9 +194,9 @@ func TestPodNoNodeTakesDoesNotCyclePower(t *testing.T) {
 func TestWakeNowDuringFutileHold(t *testing.T) {
 	t.Parallel()
 
-	c := newRefusedCycle(t, idleWindow)
+	c := newRefusedCycle(t, idleWindow, cycleNode)
 	c.replay.runUntil(c.clock.Now().Add(30 * time.Minute))
-	if got := c.boots(); got != 1 || c.states[len(c.states)-1] != stOff {
+	if got := c.boots(cycleNode); got != 1 || c.state(cycleNode) != stOff {
 		t.Fatalf("after 30 minutes: %d boots, states %v, want one boot and Off again", got, c.states)
 	}
 
@@ -138,7 +208,7 @@ func TestWakeNowDuringFutileHold(t *testing.T) {
 	}
 	c.pump()
 	c.replay.runUntil(c.clock.Now().Add(5 * time.Minute))
-	if got := c.boots(); got != 2 || c.states[len(c.states)-1] != stReady {
+	if got := c.boots(cycleNode); got != 2 || c.state(cycleNode) != stReady {
 		t.Errorf("5 minutes after wake-now: %d boots, states %v, want a second boot to Ready", got, c.states)
 	}
 }
@@ -179,6 +249,11 @@ func (s *wakeStory) condition(m *v1alpha1.Machine, at metav1.Time, status metav1
 	m.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: status, Reason: reason, LastTransitionTime: at}}
 }
 
+// isWoken is another pod's wake of a Machine, on its way up.
+func (s *wakeStory) isWoken(name string) {
+	s.set(name, false, func(m *v1alpha1.Machine, _ metav1.Time) { m.Status.State = stBooting })
+}
+
 func (s *wakeStory) comesUp(name string) {
 	s.set(name, true, func(m *v1alpha1.Machine, now metav1.Time) {
 		m.Status.State = stReady
@@ -217,15 +292,16 @@ func (s *wakeStory) pass(d time.Duration) {
 	}
 }
 
-func (s *wakeStory) starts(pod *corev1.Pod) {
-	if err := s.cl.Create(context.Background(), pod); err != nil {
-		s.t.Fatalf("create pod: %v", err)
+// starts adds a pod or a Machine to the cluster, and ends takes one away.
+func (s *wakeStory) starts(obj client.Object) {
+	if err := s.cl.Create(context.Background(), obj); err != nil {
+		s.t.Fatalf("create %T: %v", obj, err)
 	}
 }
 
-func (s *wakeStory) ends(pod *corev1.Pod) {
-	if err := s.cl.Delete(context.Background(), pod); err != nil {
-		s.t.Fatalf("delete pod: %v", err)
+func (s *wakeStory) ends(obj client.Object) {
+	if err := s.cl.Delete(context.Background(), obj); err != nil {
+		s.t.Fatalf("delete %T: %v", obj, err)
 	}
 }
 
@@ -268,9 +344,8 @@ func newWakeStory(t *testing.T, others ...client.Object) *wakeStory {
 func TestFutileWake(t *testing.T) {
 	t.Parallel()
 
-	b := func() client.Object {
-		return scaleMachine("b", map[string]string{"onp.io/pool": "gpu"}, "8", "8Gi", stOff)
-	}
+	gpu := map[string]string{"onp.io/pool": "gpu"}
+	b := func() client.Object { return scaleMachine("b", gpu, "8", "8Gi", stOff) }
 	tests := []struct {
 		name   string
 		others []client.Object
@@ -278,12 +353,22 @@ func TestFutileWake(t *testing.T) {
 		want   []string // Machines woken when the story is over
 	}{
 		{
-			name:   "the node settled empty and the pod was not placed: no Machine is woken",
+			name:   "the node settled empty and the pod was not placed: the next Machine is woken",
 			others: []client.Object{b()},
 			story:  func(s *wakeStory) { s.comesUp("a"); s.pass(3 * time.Minute) },
+			want:   []string{"b"},
 		},
 		{
-			name:   "the node was powered off as it settled, between two looks: no Machine is woken",
+			name: "no other Machine is left: none is woken while the wait lasts",
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(3 * time.Minute)
+				s.isDrained("a")
+				s.pass(55 * time.Minute)
+			},
+		},
+		{
+			name:   "the node was powered off as it settled, between two looks: the next Machine is woken",
 			others: []client.Object{b()},
 			story: func(s *wakeStory) {
 				s.comesUp("a")
@@ -292,13 +377,39 @@ func TestFutileWake(t *testing.T) {
 				s.isDrained("a")
 				s.pass(time.Minute)
 			},
+			want: []string{"b"},
 		},
 		{
-			name:   "a scheduler error after the futile wake does not end the wait",
-			others: []client.Object{b()},
+			name: "a Machine that turns up during the wait is woken, though the first is on its way up for another pod",
 			story: func(s *wakeStory) {
 				s.comesUp("a")
 				s.pass(3 * time.Minute)
+				s.isWoken("a")
+				s.starts(b())
+				s.pass(time.Minute)
+			},
+			want: []string{"b"},
+		},
+		{
+			name: "the node was up for another pod during the wait: the wait does not start over",
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(30 * time.Minute)
+				s.isWoken("a")
+				s.pass(time.Minute)
+				s.comesUp("a")
+				s.pass(10 * time.Minute)
+				s.isDrained("a")
+				s.pass(30 * time.Minute)
+			},
+			want: []string{"a"},
+		},
+		{
+			name: "a scheduler error after the futile wake does not end the wait",
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(3 * time.Minute)
+				s.isDrained("a")
 				s.editPod(func(p *corev1.Pod) { p.Status.Conditions[0].Reason = corev1.PodReasonSchedulerError })
 				s.pass(time.Minute)
 				s.editPod(func(p *corev1.Pod) { p.Status.Conditions[0].Reason = corev1.PodReasonUnschedulable })
@@ -384,6 +495,18 @@ func TestFutileWake(t *testing.T) {
 			},
 			want: []string{"a"},
 		},
+		{
+			name: "the Machine was deleted and registered again: it is a new Machine and is woken",
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(3 * time.Minute)
+				s.ends(s.machine(s.t, "a"))
+				s.pass(time.Minute)
+				s.starts(scaleMachine("a", gpu, "4", "8Gi", stOff))
+				s.pass(time.Minute)
+			},
+			want: []string{"a"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -402,14 +525,44 @@ func TestFutileWake(t *testing.T) {
 func TestFutileWakeHoldsEveryPodThatWaited(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
-	f := newCapFixture(t, gpuPool(), pendingPod("3", "1Gi", true), wakingMachine("a"), scaleMachine("b", gpu, "8", "8Gi", stOff))
+	f := newCapFixture(t, gpuPool(), pendingPod("3", "1Gi", true), wakingMachine("a"))
 	s := &wakeStory{capFixture: f, t: t}
 	s.reconcilePod(t) // a is on its way up for another pod
 	s.comesUp("a")
 	s.pass(3 * time.Minute)
+	s.isDrained("a")
+	s.pass(time.Minute)
 	if woken := wokenMachines(t, s.cl); len(woken) > 0 {
 		t.Errorf("woken machines = %v, want none", woken)
+	}
+}
+
+// TestScaleUpFutileEvent: a pod whose every Machine is held back is told which and
+// until when, once per eventRepeatInterval, and is looked at again as the first hold
+// ends.
+func TestScaleUpFutileEvent(t *testing.T) {
+	t.Parallel()
+
+	s := newWakeStory(t, scaleMachine("b", map[string]string{"onp.io/pool": "gpu"}, "8", "8Gi", stOff))
+	start := s.clock.Now()
+	s.comesUp("a")
+	s.pass(2 * time.Minute)
+	s.comesUp("b")
+	drainEvents(s.podRec)
+	s.pass(2*time.Minute + 270*time.Second)
+	want := []string{"Warning ScaleUpFutile the pod was not scheduled on Machines that were up with room for it and no other workload " +
+		"(see its FailedScheduling Event); not waking them again for it: " +
+		"a: until " + start.Add(62*time.Minute).Format(time.RFC3339) + "; b: until " + start.Add(64*time.Minute).Format(time.RFC3339)}
+	if got := drainEvents(s.podRec); !slices.Equal(got, want) {
+		t.Errorf("Events:\n got %q\nwant %q", got, want)
+	}
+
+	if got := s.reconcilePod(t).RequeueAfter; got != eventRepeatInterval {
+		t.Errorf("early in the hold: looked at again after %s, want %s", got, eventRepeatInterval)
+	}
+	s.clock.SetTime(start.Add(61 * time.Minute))
+	if got := s.reconcilePod(t).RequeueAfter; got != time.Minute {
+		t.Errorf("a minute before the first hold ends: looked at again after %s, want 1m", got)
 	}
 }
 

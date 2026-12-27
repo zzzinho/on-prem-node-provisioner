@@ -68,7 +68,7 @@ const reasonScaleUpBlocked = "ScaleUpBlocked"
 // be woken for, with the reason per Machine.
 const reasonNoFittingMachine = "NoFittingMachine"
 
-// maxReportedMachines bounds how many Machines a NoFittingMachine Event names.
+// maxReportedMachines bounds how many Machines one Event on a Pod names.
 const maxReportedMachines = 5
 
 // bootTaints are taints a cluster component puts on a node that is down and takes
@@ -139,10 +139,6 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// Its wakes are still remembered, so look again until it needs no node.
 		return ctrl.Result{RequeueAfter: noFitRequeue}, nil
 	}
-	wake := r.wakes.of(&pod)
-	if r.Clock.Now().Before(wake.holdUntil) {
-		return r.holdFutileWake(&pod, wake), nil
-	}
 
 	var pools v1alpha1.NodePoolList
 	if err := r.List(ctx, &pools); err != nil {
@@ -156,6 +152,9 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	now := r.Clock.Now()
+	wake := r.wakes.of(&pod)
+	wake.keepOnly(memberships)
 
 	// Walk every pool's members, fit-checking each against a synthetic Node that
 	// describes how the Machine will look once Ready. We track, across all pools:
@@ -220,15 +219,14 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				real, bound = standInNode(m, bound)
 			}
 			fit := scheduler.Fit(&pod, nodeForMachine(m, pool, real, bound), volumesAllow)
-			futile, err := r.futileWake(ctx, wake, m, fit.Fits && real != nil && isNodeReady(real))
+			held, err := r.heldBack(ctx, wake, m, fit.Fits && real != nil && isNodeReady(real), now)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			if futile {
-				wake.startHold(m.Name, r.Clock.Now())
-				return r.holdFutileWake(&pod, wake), nil
+			if held {
+				continue
 			}
-			if fit.Fits && (isWaking(m) || settleRemaining(m, r.Clock.Now()) > 0) {
+			if fit.Fits && (isWaking(m) || settleRemaining(m, now) > 0) {
 				wakeInFlight = true
 				wake.await(m.Name)
 				continue
@@ -248,7 +246,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				}
 				continue
 			}
-			candidates = append(candidates, wakeCandidate{machine: m, pool: pool})
+			candidates = append(candidates, wakeCandidate{machine: m, pool: pool, lastHold: wake.holds[m.Name].length})
 		}
 	}
 
@@ -262,9 +260,8 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	if len(candidates) > 0 {
 		// Best-fit across every pool's candidates: wake the smallest Machine that
-		// still fits so a tiny pod does not wake a huge node. Order by (milliCPU
-		// asc, memory bytes asc, name asc) for a deterministic winner.
-		winner := smallestCandidate(candidates)
+		// still fits so a tiny pod does not wake a huge node.
+		winner := bestCandidate(candidates)
 		// The guards above read the cache, which may not yet show a wake another
 		// pod's reconcile made a moment ago; judge them again on fresh state before
 		// powering anything on.
@@ -315,10 +312,14 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{RequeueAfter: maxedRecheck}, nil
 	}
 
+	if wait := r.reportHolds(&pod, wake, now); wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+
 	// Nothing in any pool can host this pod right now. Say why, and re-check on a
 	// slower cadence so a Machine added or relabelled later is reconsidered.
 	if len(notWoken) > 0 {
-		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, corev1.EventTypeNormal, reasonNoFittingMachine, noFitMessage(notWoken))
+		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, corev1.EventTypeNormal, reasonNoFittingMachine, "no Machine to wake for this pod: "+perMachine(notWoken))
 	}
 	logger.V(1).Info("no fitting off machine for pod", "pod", req.NamespacedName)
 	return ctrl.Result{RequeueAfter: noFitRequeue}, nil
@@ -344,20 +345,19 @@ func whyNotWakeable(m *v1alpha1.Machine, fit scheduler.Result, pools int) string
 	return ""
 }
 
-// noFitMessage is the NoFittingMachine message for the given reasons by Machine
-// name. Machines are named in sorted order, so the message stays the same while
-// the reasons do and a repeat is held back (repeatedEvents).
-func noFitMessage(reasons map[string]string) string {
-	names := slices.Sorted(maps.Keys(reasons))
+// perMachine renders what is to be said of each Machine, by name, for an Event on a
+// pod. Machines are named in sorted order, so the message stays the same while what is
+// said does and a repeat is held back (repeatedEvents).
+func perMachine(notes map[string]string) string {
+	names := slices.Sorted(maps.Keys(notes))
 	var parts []string
 	for _, name := range names[:min(len(names), maxReportedMachines)] {
-		parts = append(parts, fmt.Sprintf("%s: %s", name, reasons[name]))
+		parts = append(parts, fmt.Sprintf("%s: %s", name, notes[name]))
 	}
-	msg := "no Machine to wake for this pod: " + strings.Join(parts, "; ")
 	if rest := len(names) - maxReportedMachines; rest > 0 {
-		msg += fmt.Sprintf("; and %d more", rest)
+		parts = append(parts, fmt.Sprintf("and %d more", rest))
 	}
-	return msg
+	return strings.Join(parts, "; ")
 }
 
 // freshWakeHold re-reads the candidate's pool and members through APIReader and
@@ -392,6 +392,8 @@ func (r *ScaleUpReconciler) freshWakeHold(ctx context.Context, c wakeCandidate) 
 type wakeCandidate struct {
 	machine *v1alpha1.Machine
 	pool    *v1alpha1.NodePool
+	// lastHold is how long the pod was last held back from the Machine, zero if never.
+	lastHold time.Duration
 }
 
 // stampScaleUp records that ONP just woke a Machine in this pool by writing
@@ -584,11 +586,16 @@ func persistentTaints(taints []corev1.Taint) []corev1.Taint {
 	return kept
 }
 
-// smallestCandidate returns the candidate whose Machine is smallest by capacity,
-// ordered by milliCPU, then memory bytes, then name for determinism. The slice
-// is non-empty.
-func smallestCandidate(candidates []wakeCandidate) wakeCandidate {
+// bestCandidate returns the candidate whose Machine is smallest by capacity,
+// ordered by milliCPU, then memory bytes, then name for determinism. One that was
+// held back comes after those that never were: when maxNodes or a cooldown outlasts
+// its hold, it would otherwise be picked every time and they never. The slice is
+// non-empty.
+func bestCandidate(candidates []wakeCandidate) wakeCandidate {
 	sort.Slice(candidates, func(i, j int) bool {
+		if x, y := candidates[i].lastHold, candidates[j].lastHold; x != y {
+			return x < y
+		}
 		a, b := candidates[i].machine, candidates[j].machine
 		if c := cpuMilli(a).Cmp(*cpuMilli(b)); c != 0 {
 			return c < 0

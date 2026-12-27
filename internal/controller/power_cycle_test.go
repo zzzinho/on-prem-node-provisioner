@@ -13,7 +13,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -57,13 +56,13 @@ type cycle struct {
 	seen    map[string]client.Object // last version of each object, for Update events
 
 	timers      []cycleTimer
-	powerOns    int  // PowerOn calls already seen
-	hostOn      bool // a power-on started a boot that no power-off has ended
-	poweringOff bool // the Machine was ShuttingDown at the last look
+	powerOns    int             // PowerOn calls already seen
+	hostOn      map[string]bool // a power-on started a boot that no power-off has ended
+	poweringOff map[string]bool // the Machine was ShuttingDown at the last look
 	work        func(context.Context, client.Client) error
-	refuses     bool // the scheduler places no pod, for a reason the fit does not model
+	refused     []string // nodes the scheduler places no pod on, for a reason the fit does not model
 	workAt      time.Time
-	states      []v1alpha1.MachineState
+	states      map[string][]v1alpha1.MachineState // by Machine
 	drainingAt  time.Time
 }
 
@@ -107,6 +106,7 @@ func newCycle(t *testing.T, volume bool, work func(context.Context, client.Clien
 		t: t, clock: f.clock, raw: f.cl.(client.WithWatch), provider: p.(*fakeProvider),
 		replay: &replay{t: t, clock: f.clock}, events: record.NewFakeRecorder(4096),
 		calls: map[apiCall]bool{}, seen: map[string]client.Object{}, work: work,
+		hostOn: map[string]bool{}, poweringOff: map[string]bool{}, states: map[string][]v1alpha1.MachineState{},
 	}
 	c.replay.after = c.pump
 
@@ -184,12 +184,20 @@ func (c *cycle) deliver(e watch.Event) {
 		}
 	}
 	c.seen[key] = obj
-	if m, ok := obj.(*v1alpha1.Machine); ok && (len(c.states) == 0 || c.states[len(c.states)-1] != m.Status.State) {
-		c.states = append(c.states, m.Status.State)
+	if m, ok := obj.(*v1alpha1.Machine); ok && c.state(m.Name) != m.Status.State {
+		c.states[m.Name] = append(c.states[m.Name], m.Status.State)
 		if m.Status.State == v1alpha1.MachineStateDraining {
 			c.drainingAt = c.clock.Now()
 		}
 	}
+}
+
+// state is the last state seen of the named Machine, whose Node has the same name.
+func (c *cycle) state(name string) v1alpha1.MachineState {
+	if s := c.states[name]; len(s) > 0 {
+		return s[len(s)-1]
+	}
+	return ""
 }
 
 func admits(pred predicate.Predicate, typ watch.EventType, old, cur client.Object) bool {
@@ -210,20 +218,20 @@ func admits(pred predicate.Predicate, typ watch.EventType, old, cur client.Objec
 func (c *cycle) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	// A host that is already coming up ignores the power-ons a Booting Machine
 	// repeats.
-	if c.provider.powerOnCalls > c.powerOns && !c.hostOn {
-		c.hostOn = true
-		c.later(kubeletRegisters, c.registerNode)
+	for _, m := range c.provider.poweredOn[c.powerOns:] {
+		if !c.hostOn[m.Name] {
+			c.hostOn[m.Name] = true
+			c.later(kubeletRegisters, func(ctx context.Context) error { return c.registerNode(ctx, m) })
+		}
 	}
-	c.powerOns = c.provider.powerOnCalls
-	var m v1alpha1.Machine
-	if err := c.raw.Get(ctx, types.NamespacedName{Name: cycleNode}, &m); err != nil {
-		return reconcile.Result{}, err
+	c.powerOns = len(c.provider.poweredOn)
+	for name := range c.states {
+		shuttingDown := c.state(name) == v1alpha1.MachineStateShuttingDown
+		if shuttingDown && !c.poweringOff[name] {
+			c.later(hostPowersOff, func(ctx context.Context) error { return c.hostDown(ctx, name) })
+		}
+		c.poweringOff[name] = shuttingDown
 	}
-	shuttingDown := m.Status.State == v1alpha1.MachineStateShuttingDown
-	if shuttingDown && !c.poweringOff {
-		c.later(hostPowersOff, c.hostDown)
-	}
-	c.poweringOff = shuttingDown
 	if err := c.schedule(ctx); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -252,47 +260,50 @@ func (c *cycle) later(d time.Duration, do func(context.Context) error) {
 }
 
 // registerNode is the kubelet of a freshly powered-on host registering its Node.
-func (c *cycle) registerNode(ctx context.Context) error {
-	n := readyNode(cycleNode)
-	n.Status.Allocatable = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}
+func (c *cycle) registerNode(ctx context.Context, m *v1alpha1.Machine) error {
+	n := readyNode(m.Name)
+	n.Status.Allocatable = m.Spec.Capacity.DeepCopy()
 	n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(c.clock.Now())
 	return c.raw.Create(ctx, n)
 }
 
 // hostDown is the node controller reporting the NotReady a powered-off host
 // leaves behind.
-func (c *cycle) hostDown(ctx context.Context) error {
-	c.hostOn = false
+func (c *cycle) hostDown(ctx context.Context, name string) error {
+	c.hostOn[name] = false
 	var n corev1.Node
-	if err := c.raw.Get(ctx, types.NamespacedName{Name: cycleNode}, &n); err != nil {
+	if err := c.raw.Get(ctx, types.NamespacedName{Name: name}, &n); err != nil {
 		return err
 	}
 	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(c.clock.Now())}}
 	return c.raw.Status().Update(ctx, &n)
 }
 
-// schedule binds a pending pod to a Ready, schedulable Node, and starts the
-// pod's work.
+// schedule binds a pending pod to a Ready, schedulable Node that is not refused, and
+// starts the pod's work.
 func (c *cycle) schedule(ctx context.Context) error {
-	if c.refuses {
-		return nil
+	var nodes corev1.NodeList
+	if err := c.raw.List(ctx, &nodes); err != nil {
+		return err
 	}
-	var n corev1.Node
-	if err := c.raw.Get(ctx, types.NamespacedName{Name: cycleNode}, &n); err != nil || !isNodeReady(&n) || n.Spec.Unschedulable {
-		return client.IgnoreNotFound(err)
+	i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool {
+		return isNodeReady(&n) && !n.Spec.Unschedulable && !slices.Contains(c.refused, n.Name)
+	})
+	if i < 0 {
+		return nil
 	}
 	var pods corev1.PodList
 	if err := c.raw.List(ctx, &pods); err != nil {
 		return err
 	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	for j := range pods.Items {
+		pod := &pods.Items[j]
 		if pod.Spec.NodeName != "" || pod.Status.Phase != corev1.PodPending {
 			continue
 		}
 		// The fake API server keeps a pod's spec and status behind separate writes,
 		// as the real one does.
-		pod.Spec.NodeName = n.Name
+		pod.Spec.NodeName = nodes.Items[i].Name
 		if err := c.raw.Update(ctx, pod); err != nil {
 			return err
 		}
@@ -448,8 +459,8 @@ func TestPowerCycle(t *testing.T) {
 
 			want := []v1alpha1.MachineState{v1alpha1.MachineStateOff, v1alpha1.MachineStateBooting, v1alpha1.MachineStateReady,
 				v1alpha1.MachineStateDraining, v1alpha1.MachineStateShuttingDown, v1alpha1.MachineStateOff}
-			if !slices.Equal(c.states, want) {
-				t.Errorf("Machine states = %v, want %v", c.states, want)
+			if got := c.states[cycleNode]; !slices.Equal(got, want) {
+				t.Errorf("Machine states = %v, want %v", got, want)
 			}
 			if wait := c.drainingAt.Sub(c.workAt); wait < tt.idle || wait > tt.idle+time.Minute {
 				t.Errorf("drain started %s after the work ended, want %s to %s", wait, tt.idle, tt.idle+time.Minute)
@@ -472,9 +483,9 @@ func TestPowerCycle(t *testing.T) {
 			// Nothing wakes an idle Machine again.
 			powerOns := c.provider.powerOnCalls
 			c.replay.runUntil(c.clock.Now().Add(30 * time.Minute))
-			if !slices.Equal(c.states, want) || c.provider.powerOnCalls != powerOns {
+			if !slices.Equal(c.states[cycleNode], want) || c.provider.powerOnCalls != powerOns {
 				t.Errorf("after 30 idle minutes: states = %v, power-ons %d to %d, want the same states and no new power-on",
-					c.states, powerOns, c.provider.powerOnCalls)
+					c.states[cycleNode], powerOns, c.provider.powerOnCalls)
 			}
 			for _, err := range c.replay.errs {
 				t.Errorf("reconcile error: %v", err)
