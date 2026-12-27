@@ -295,6 +295,7 @@ API 그룹과 ONP 의 라벨·어노테이션 접두사가 `onp.io` 에서 `onp.
 ```bash
 kubectl get nodepools.onp.io -o yaml > onp-old-nodepools.yaml
 kubectl get machines.onp.io -o yaml > onp-old-machines.yaml
+helm get values onp -n onp-system -o yaml > onp-values.yaml
 
 for kind in nodepools machines; do
   kubectl get "$kind.onp.io" -o json | jq '{apiVersion: "v1", kind: "List", items: [.items[]
@@ -305,7 +306,7 @@ for kind in nodepools machines; do
 done
 ```
 
-status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 거기서 고칩니다. 설치 때 준 Helm 값에 `onp.io/` 키가 있으면 새 이름으로 바꿉니다.
+status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 고친 새 파일을 준비만 하고, 5에서 반영합니다. 새 CRD 가 설치되기 전에 반영하면 적용이 실패합니다. `onp-values.yaml` 에 `onp.io/` 키가 있으면 새 이름으로 바꿉니다.
 
 0.8.6 이하라면 새 CRD 가 거부하는 값이 있을 수 있습니다. 지금 `./scripts/check-existing-objects.sh` 로 찾아 `onp-new-*.json` 을 고칩니다. 읽기만 하는 스크립트이고, 새 CRD 를 설치하기 전에 돌립니다.
 
@@ -317,6 +318,8 @@ kubectl get nodepools.onp.io -o name \
 kubectl annotate machines.onp.io --all onp.io/wake-now=true --overwrite
 kubectl get machines.onp.io -w   # 모두 Ready 가 될 때까지
 ```
+
+0.8.6 이하에서 `Failed` 인 Machine 은 `wake-now` 를 무시합니다. 그 Machine 과 끝내 켜지지 않는 노드는 기다리지 말고 3으로 갑니다.
 
 켜 두고 옮기면 옛 컨트롤러가 자기 cordon 을 풀고, `nodeRetention: Delete` 풀의 Node 가 다시 등록됩니다. 꺼진 채 옮기면 새 ONP 는 옛 cordon 표시를 운영자의 cordon 으로 봐서 그 노드를 깨우지 않습니다. 지워진 Node 의 기록(`status.lastNode`)도 사라져, `kubernetes.io/os` 같은 kubelet 라벨을 고르는 파드로는 깨우지 않습니다.
 
@@ -337,18 +340,18 @@ kubectl get pods -A -o json \
 
 Deployment 같은 파드 템플릿에도 새 어노테이션을 더합니다. 그러지 않으면 다시 만들어진 파드가 보호를 잃습니다.
 
-**4. 옛 ONP 를 지우고 새 버전을 설치합니다.**
+**4. 옛 ONP 를 지우고 새 버전을 설치합니다.** 새 버전의 이미지를 먼저 준비합니다. 직접 빌드한다면 옛 이미지와 다른 태그를 씁니다. 같은 태그를 다시 쓰면 이미지를 이미 받아 둔 노드에서 옛 바이너리가 뜨고, 새 객체를 읽지 못합니다.
 
 ```bash
+make docker-push REGISTRY=<your-registry>/onp TAG=<new-tag>
+
 helm uninstall onp -n onp-system --wait
 kubectl -n onp-system get pods   # 옛 ONP 파드가 없어야 합니다
 
-helm install onp ./charts/onp -n onp-system \
-  --set image.registry=<your-registry> \
-  --set image.repository=onp
+helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
-설치 때 준 값을 다시 줍니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다. `namespace.create: true` 로 설치했다면 `helm uninstall` 이 네임스페이스와 그 안의 Secret 까지 지우므로 먼저 백업합니다.
+`onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다. `namespace.create: true` 로 설치했다면 `helm uninstall` 이 네임스페이스와 그 안의 Secret 까지 지우므로 먼저 백업합니다.
 
 2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
 
@@ -362,7 +365,7 @@ kubectl get nodes -o json \
 
 `nodeRetention: Delete` 풀에서 켜지 못한 노드는 Node 가 없습니다. 필요하면 새 Machine 에 `onp.zzzinho.github.io/wake-now=true` 를 달아 한 번 깨웁니다.
 
-**5. 새 객체를 만듭니다.** NodePool 을 먼저 만듭니다. 풀의 template 은 Machine 이 `Ready` 가 될 때 Node 에 붙습니다.
+**5. 새 객체를 만듭니다.** NodePool 을 먼저 만듭니다. 풀의 template 은 Machine 이 `Ready` 가 될 때 Node 에 붙습니다. Git 에 둔 매니페스트도 이때 반영합니다. `consolidateAfter` 가 2에서 지우기 전의 값인지 확인합니다. 비어 있으면 자동 scale-down 이 돌지 않습니다.
 
 ```bash
 kubectl apply --dry-run=server -f onp-new-nodepools.json -f onp-new-machines.json
@@ -373,7 +376,7 @@ kubectl get machines.onp.zzzinho.github.io
 
 Node 가 Ready 면 새 Machine 은 전원 명령 없이 `Ready` 가 됩니다. Ready 가 아니면 `Off` 로 시작합니다.
 
-**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다.
+**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다. 워크로드의 `nodeSelector`·affinity 나 kubelet 의 `--node-labels` 에 `onp.io/managed`, `onp.io/always-on` 이 있으면 새 이름으로 먼저 바꿉니다. 그러지 않으면 그 파드가 Pending 으로 남거나, 다시 등록된 Node 에 새 라벨이 없습니다.
 
 ```bash
 kubectl label node --all onp.io/always-on- onp.io/managed-
@@ -385,7 +388,7 @@ kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
 
 파드 템플릿의 옛 어노테이션도 지웁니다.
 
-**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 `Prune=false` 라 남습니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
+**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 새 이미지 태그와 함께 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 의 옛 객체에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 `Prune=false` 라 남습니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
 
 #### 0.9.0 이하에서 올릴 때: drain 이 내리는 파드
 

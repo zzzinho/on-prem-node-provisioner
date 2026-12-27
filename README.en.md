@@ -295,6 +295,7 @@ Keep the order. The old and new controllers use different Lease names for leader
 ```bash
 kubectl get nodepools.onp.io -o yaml > onp-old-nodepools.yaml
 kubectl get machines.onp.io -o yaml > onp-old-machines.yaml
+helm get values onp -n onp-system -o yaml > onp-values.yaml
 
 for kind in nodepools machines; do
   kubectl get "$kind.onp.io" -o json | jq '{apiVersion: "v1", kind: "List", items: [.items[]
@@ -305,7 +306,7 @@ for kind in nodepools machines; do
 done
 ```
 
-Status and annotations do not move. ONP does not read labels and taints that you chose, such as `onp.io/pool`, so keep them. If you keep the manifests in Git, change `apiVersion` and `onp.io/managed` there. If your Helm values have `onp.io/` keys, change them to the new name.
+Status and annotations do not move. ONP does not read labels and taints that you chose, such as `onp.io/pool`, so keep them. If you keep the manifests in Git, only prepare new files with `apiVersion` and `onp.io/managed` changed, and roll them out in step 5. Before the new CRDs are installed, applying them fails. If `onp-values.yaml` has `onp.io/` keys, change them to the new name.
 
 With 0.8.6 or earlier, you may have values that the new CRDs reject. Find them now with `./scripts/check-existing-objects.sh` and fix `onp-new-*.json`. The script only reads. Run it before you install the new CRDs.
 
@@ -317,6 +318,8 @@ kubectl get nodepools.onp.io -o name \
 kubectl annotate machines.onp.io --all onp.io/wake-now=true --overwrite
 kubectl get machines.onp.io -w   # until all are Ready
 ```
+
+In 0.8.6 or earlier, a `Failed` Machine ignores `wake-now`. Do not wait for such a Machine, or for a node that never comes up. Go on to step 3.
 
 With the nodes on, the old controller lifts its own cordons, and the Nodes of `nodeRetention: Delete` pools register again. If you move while a node is off, the new ONP reads the old cordon marker as an operator's cordon and does not wake that node. The record of a deleted Node (`status.lastNode`) is lost too, so a Pod that selects a kubelet label such as `kubernetes.io/os` does not wake it.
 
@@ -337,18 +340,18 @@ kubectl get pods -A -o json \
 
 Add the new annotation to Pod templates, such as those of Deployments, too. Otherwise a recreated Pod loses the protection.
 
-**4. Remove the old ONP and install the new version.**
+**4. Remove the old ONP and install the new version.** Prepare the images of the new version first. If you build them yourself, use a tag that the old images do not have. If you reuse a tag, a node that already has the image runs the old binary, which cannot read the new objects.
 
 ```bash
+make docker-push REGISTRY=<your-registry>/onp TAG=<new-tag>
+
 helm uninstall onp -n onp-system --wait
 kubectl -n onp-system get pods   # no old ONP Pods
 
-helm install onp ./charts/onp -n onp-system \
-  --set image.registry=<your-registry> \
-  --set image.repository=onp
+helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
-Pass the same values that you used for the installation. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
+`onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
 
 If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
 
@@ -362,7 +365,7 @@ kubectl get nodes -o json \
 
 A node that you could not wake in a `nodeRetention: Delete` pool has no Node. If you need it, wake it once by setting `onp.zzzinho.github.io/wake-now=true` on the new Machine.
 
-**5. Create the new objects.** Create the NodePools first. ONP applies the pool template to the Node when the Machine becomes `Ready`.
+**5. Create the new objects.** Create the NodePools first. ONP applies the pool template to the Node when the Machine becomes `Ready`. Roll out the manifests that you keep in Git now too. Check that `consolidateAfter` has the value from before step 2. Without a value, automatic scale-down does not run.
 
 ```bash
 kubectl apply --dry-run=server -f onp-new-nodepools.json -f onp-new-machines.json
@@ -373,7 +376,7 @@ kubectl get machines.onp.zzzinho.github.io
 
 If the Node is Ready, the new Machine becomes `Ready` without a power command. Otherwise it starts as `Off`.
 
-**6. Check the result, then remove the old things.** Deleting the old CRDs also deletes every old Machine and NodePool.
+**6. Check the result, then remove the old things.** Deleting the old CRDs also deletes every old Machine and NodePool. If the `nodeSelector` or affinity of a workload, or the kubelet's `--node-labels`, uses `onp.io/managed` or `onp.io/always-on`, change it to the new name first. Otherwise those Pods stay Pending, or a Node that registers again does not have the new label.
 
 ```bash
 kubectl label node --all onp.io/always-on- onp.io/managed-
@@ -385,7 +388,7 @@ kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
 
 Remove the old annotation from Pod templates too.
 
-**If you deploy with Argo CD**, sync the new revision instead of the `helm` commands in step 4. If your NodePools are in Git, make the change of step 2 in Git. Leave the new Machines and NodePools out of this sync, and add them in step 5 after all old ONP Pods are gone. The old CRDs have `Prune=false`, so they stay. If another Application manages the old objects, it may prune them, so take the backup of step 1 first.
+**If you deploy with Argo CD**, sync the new revision with the new image tag instead of the `helm` commands in step 4. If your NodePools are in Git, make the change of step 2 on the old objects in Git. Leave the new Machines and NodePools out of this sync, and add them in step 5 after all old ONP Pods are gone. The old CRDs have `Prune=false`, so they stay. If another Application manages the old objects, it may prune them, so take the backup of step 1 first.
 
 #### Upgrading from 0.9.0 or earlier: Pods that a drain evicts
 
