@@ -343,7 +343,7 @@ stateDiagram-v2
   Shut --> Off: 운영자의 wake-now
 ```
 
-- **`wake-now` 는 모든 `Failed` 를 푼다.** `Off` 로 옮기고 어노테이션은 남겨, 이미 있는 `Off` 경로가 켜진 Node 를 편입하거나 전원을 켠다. `Failed` 에 들어갈 때 남은 `wake-now` 를 먼저 지우고 나서 status 를 쓴다. 순서가 반대면 지우기에 실패했을 때 남은 것을 운영자의 요청으로 읽는다. `drain-now` 는 `DrainRefused` 로 알리고 지운다.
+- **`wake-now` 는 모든 `Failed` 를 푼다.** `Off` 로 옮기고 어노테이션은 남겨, 이미 있는 `Off` 경로가 켜진 Node 를 편입하거나 전원을 켠다. `Failed` 에 들어갈 때는 status 를 먼저 쓰고 남은 `wake-now` 를 지운다. 순서가 반대면 그 사이에 `wake-now` 없는 `Off` 가 되어 `maxNodes` 자리를 잃고, 다른 Machine 이 깨어날 수 있다. 대가로 지우기에 실패하면 남은 것을 운영자의 요청으로 읽어 한 번 더 깨운다. 자리는 그동안 계속 잡는다. `drain-now` 는 `DrainRefused` 로 알리고 지운다.
 - **`ShutdownTimeout` 은 실패 뒤에 바뀐 NotReady 만 믿는다.** 그 전부터 NotReady 였던 노드는 켜진 채 단절됐을 수 있다. 실패 뒤에 내려간 노드도 `NodeLost` 로 기록하므로 `nodeRetention: Delete` 풀에서 Node 객체를 지우지 않는다.
 - **깨우기에 실패한 Machine 은 Node 가 Ready 가 되거나 운영자가 `wake-now` 를 달 때까지 `Failed` 다.** scale-up 의 후보는 `Off` 인 Machine 뿐이다. `wake-now` 가 달린 `Failed` 는 깨우는 중으로 보고 `maxNodes` 에 센다.
 - **`Failed` 를 떠나는 쓰기는 낡은 캐시에 진다.** `Status().Update` 를 그대로 쓰고 Conflict 를 재시도로 덮지 않는다. 캐시가 뒤처졌으면 새 상태를 보고 다시 판정한다.

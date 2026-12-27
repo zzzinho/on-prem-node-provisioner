@@ -295,8 +295,8 @@ func TestWakeNowFreesAFailedMachine(t *testing.T) {
 }
 
 // TestFailureSpendsTheWakeRequest: the wake-now that led into a failure, or was set
-// just before it, does not power the host on again afterwards, even when removing
-// it fails the first time. The failure is dated when it happened.
+// just before it, does not power the host on again afterwards. The failure is dated
+// when it happened.
 func TestFailureSpendsTheWakeRequest(t *testing.T) {
 	t.Parallel()
 
@@ -327,14 +327,6 @@ func TestFailureSpendsTheWakeRequest(t *testing.T) {
 			tl := newTimeline(t, tt.machine, tt.node)
 			p, _ := tl.machines.Registry.Get("wol")
 			p.(*fakeProvider).powerOnErr = tt.refuse
-			failed := false
-			tl.refusePatches(func(obj client.Object) error {
-				if m, ok := obj.(*v1alpha1.Machine); ok && !wakeRequested(m) && !failed {
-					failed = true
-					return errors.New("the API server is busy")
-				}
-				return nil
-			})
 			tl.run(time.Hour)
 
 			m := tl.machine(t, "a")
@@ -349,6 +341,28 @@ func TestFailureSpendsTheWakeRequest(t *testing.T) {
 				t.Errorf("Ready turned False %s after the start, want about %s", got, tt.after)
 			}
 		})
+	}
+}
+
+// TestUnremovedWakeRequestIsTriedOnce: when the API server refuses to remove the
+// wake-now of a failed wake, the host is tried once more, not over and over.
+func TestUnremovedWakeRequestIsTriedOnce(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline(t, wakingMachine("a"), cutOffNode())
+	refused := false
+	tl.refusePatches(func(obj client.Object) error {
+		if m, ok := obj.(*v1alpha1.Machine); ok && !wakeRequested(m) && !refused {
+			refused = true
+			return errors.New("the API server is busy")
+		}
+		return nil
+	})
+	tl.run(3 * time.Hour)
+
+	tl.wantStates(stOff, stBooting, stFailed, stOff, stBooting, stFailed)
+	if wakeRequested(tl.machine(t, "a")) {
+		t.Error("wake-now still set, want it removed with the second failure")
 	}
 }
 

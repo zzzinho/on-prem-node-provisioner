@@ -263,11 +263,6 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		return r.promoteToReady(ctx, m)
 	}
 	if !wakeRequested(m) {
-		// fail takes wake-now before it writes Failed, so a run past its timeout is
-		// a failure cut short in between, not a withdrawn wake.
-		if expired, err := r.failExpiredPowerOn(ctx, m, r.Clock.Now()); expired {
-			return ctrl.Result{}, err
-		}
 		// A wake withdrawn while its power-on was failing is over; the next wake
 		// gets its own retry timeout.
 		if closePowerOnFailure(m) {
@@ -290,8 +285,10 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		r.repeats.Event(r.Recorder, now, m, corev1.EventTypeWarning, reasonPowerOnFailed,
 			fmt.Sprintf("power-on failed: %v", err))
 		recordPowerOnFailure(m, err, now)
-		if expired, ferr := r.failExpiredPowerOn(ctx, m, now); expired {
-			return ctrl.Result{}, ferr
+		if powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
+			msg := fmt.Sprintf("power-on kept failing for %s: %v", r.PowerOnRetryTimeout, err)
+			setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse, reasonPowerOnTimeout, msg)
+			return ctrl.Result{}, r.fail(ctx, m, reasonPowerOnTimeout, msg)
 		}
 		if uerr := r.Status().Update(ctx, m); uerr != nil {
 			return ctrl.Result{}, fmt.Errorf("update machine %q after power-on failure: %w", m.Name, uerr)
@@ -547,15 +544,11 @@ func (r *MachineReconciler) commitStatus(ctx context.Context, m *v1alpha1.Machin
 }
 
 // fail moves a Machine into Failed with a Ready=False condition and a Warning Event.
-// The wake request that led here is spent, and goes before the status is written: a
-// Failed Machine takes wake-now as an operator's order, so one left behind by a
-// failed cleanup would power the host on again.
+// The wake request that led here is spent, and goes only once Failed is written: an
+// Off Machine without wake-now holds no maxNodes slot, and another could be woken in
+// its place. If the removal fails, the Machine reads as asked to wake and is tried
+// once more, with its slot held all along.
 func (r *MachineReconciler) fail(ctx context.Context, m *v1alpha1.Machine, reason, message string) error {
-	status := m.Status.DeepCopy() // the patch reads the stored status back into m
-	if err := r.takeAnnotation(ctx, m, v1alpha1.AnnotationWakeNow); err != nil {
-		return err
-	}
-	m.Status = *status
 	m.Status.State = v1alpha1.MachineStateFailed
 	m.Status.BootStartTime = nil
 	m.Status.ShutdownStartTime = nil
@@ -575,7 +568,7 @@ func (r *MachineReconciler) fail(ctx context.Context, m *v1alpha1.Machine, reaso
 		return fmt.Errorf("fail machine %q: %w", m.Name, err)
 	}
 	r.Recorder.Event(m, corev1.EventTypeWarning, reason, message)
-	return nil
+	return r.removeWakeAnnotation(ctx, m)
 }
 
 // resendPowerOn repeats the power-on while a Machine is Booting. One command can

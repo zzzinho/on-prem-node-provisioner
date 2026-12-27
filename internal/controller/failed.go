@@ -105,30 +105,19 @@ func (r *MachineReconciler) leaveFailed(ctx context.Context, m *v1alpha1.Machine
 }
 
 // refuseDrainWhileFailed drops a drain-now from a Failed Machine and says so: left
-// in place it would drain the node the moment it is back in service.
+// in place it would drain the node the moment it is back in service. The patch brings
+// m up to date, so it carries m's resourceVersion: without that check a judgment made
+// from a stale m would pass the Status().Update after it.
 func (r *MachineReconciler) refuseDrainWhileFailed(ctx context.Context, m *v1alpha1.Machine) error {
 	if _, ok := m.Annotations[v1alpha1.AnnotationDrainNow]; !ok {
 		return nil
 	}
-	if err := r.takeAnnotation(ctx, m, v1alpha1.AnnotationDrainNow); err != nil {
-		return err
+	patch := client.MergeFromWithOptions(m.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	delete(m.Annotations, v1alpha1.AnnotationDrainNow)
+	if err := r.Patch(ctx, m, patch); err != nil {
+		return fmt.Errorf("remove drain-now annotation from machine %q: %w", m.Name, err)
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonDrainRefused,
 		"not draining Node %q: the Machine is Failed; dropped %s", m.Spec.NodeName, v1alpha1.AnnotationDrainNow)
-	return nil
-}
-
-// takeAnnotation removes key from m, or fails with a Conflict when m is not the
-// version the API server holds. The patch brings m up to date, so without that
-// check a judgment made from a stale m would pass the Status().Update after it.
-func (r *MachineReconciler) takeAnnotation(ctx context.Context, m *v1alpha1.Machine, key string) error {
-	if _, ok := m.Annotations[key]; !ok {
-		return nil
-	}
-	patch := client.MergeFromWithOptions(m.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	delete(m.Annotations, key)
-	if err := r.Patch(ctx, m, patch); err != nil {
-		return fmt.Errorf("take annotation %s from machine %q: %w", key, m.Name, err)
-	}
 	return nil
 }
