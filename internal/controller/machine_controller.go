@@ -116,9 +116,8 @@ const drainPollInterval = 10 * time.Second
 const nodeReleaseRetryInterval = time.Second
 
 // minDrainTimeout is the shortest drain budget honored: one poll for the cordon to
-// settle and one to see the node empty. The CRD refuses less, but a NodePool
-// stored before it did keeps its value, and an empty node would then go from
-// Draining back to Ready over and over.
+// settle and one to see the node empty. The CRD refuses less; should a NodePool get
+// past it, an empty node would go from Draining back to Ready over and over.
 const minDrainTimeout = 2 * drainPollInterval
 
 // defaultDrainTimeout is the drain budget used when the Machine's NodePool sets
@@ -507,12 +506,12 @@ func markReady(m *v1alpha1.Machine) {
 }
 
 // markOff writes a move from a running state to Off into a Machine's status,
-// with reason saying how the node went down. A failed power-on recorded while it
-// ran (0.8.2 kept one on a Machine adopted Ready) is closed, so the next wake
-// gets its own retry timeout.
+// with reason saying how the node went down. A failed power-on still recorded, as on a
+// Machine whose power-on was failing when its Node came up and refused the template, is
+// closed, so the next wake gets its own retry timeout.
 func markOff(m *v1alpha1.Machine, reason, message string) {
 	m.Status.State = v1alpha1.MachineStateOff
-	m.Status.BootStartTime = nil // 0.8.6 kept one on a Failed Machine
+	m.Status.BootStartTime = nil // still set if the state of a Booting Machine was edited by hand
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, message)
 	closePowerOnFailure(m)
 }
@@ -897,9 +896,9 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 // on a drain that scale-down started makes the drain the operator's; that is saved
 // before the annotation goes, so a restart in between cannot lose the request. Any
 // other is a leftover of startDraining: kept until Off, it would drain the node
-// again on its next wake. A drain that does not say who asked for it was started by
-// 0.9.0 or earlier, whose scale-down left the operator's value too, so there the
-// leftover decides nothing and the drain does not evict.
+// again on its next wake. ONP always records who asked for a drain, so one that does not
+// say had its status edited by hand: nothing tells that a drain-now on it was meant to
+// evict, and the drain does not.
 func (r *MachineReconciler) takeDrainRequest(ctx context.Context, m *v1alpha1.Machine) error {
 	if operatorDrainRequested(m) && drainRequestedBy(m) == drainByScaleDown {
 		now := metav1.NewTime(r.Clock.Now())

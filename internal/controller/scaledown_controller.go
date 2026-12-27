@@ -273,8 +273,7 @@ func (r *ScaleDownReconciler) triggerScaleDown(ctx context.Context, m *v1alpha1.
 	}
 
 	// maxConcurrent: pace concurrent drains so a wave of idle nodes is retired a
-	// few at a time. A nil cap reads as 1 (the safe default for objects created
-	// before the field existed).
+	// few at a time. A nil cap reads as 1, the CRD's own default.
 	maxConcurrent := int32(1)
 	if pool.Spec.Disruption.MaxConcurrent != nil {
 		maxConcurrent = *pool.Spec.Disruption.MaxConcurrent

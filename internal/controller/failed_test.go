@@ -131,19 +131,19 @@ func (tl *timeline) wantStates(want ...v1alpha1.MachineState) {
 	}
 }
 
-// oldDrainTimeout stands for the failure 0.8.6 and earlier recorded on a drain
-// timeout: Failed, with Ready still True.
-const oldDrainTimeout = "DrainTimeout"
+// editedByHand stands for no failure at all: someone set the state to Failed, with
+// Ready still True.
+const editedByHand = "EditedByHand"
 
-// failedMachine is Machine "a", failed for reason a minute ago, with what 0.8.6
-// left on such a Machine: the start of its boot, and the power-on failure that ended
+// failedMachine is Machine "a", failed for reason a minute ago, with all that its
+// wake could leave on it: the start of its boot, and the power-on failure that ended
 // its retries.
 func failedMachine(reason string) *v1alpha1.Machine {
 	at := metav1.NewTime(time.Now().Truncate(time.Second).Add(-time.Minute))
 	m := scaleMachine("a", sdLabels, "4", "8Gi", stFailed)
 	ready := metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, LastTransitionTime: at}
 	switch reason {
-	case oldDrainTimeout:
+	case editedByHand:
 		ready.Status, ready.Reason = metav1.ConditionTrue, reasonReady
 	case reasonPowerOnTimeout:
 		m.Status.Conditions = append(m.Status.Conditions, metav1.Condition{
@@ -213,8 +213,8 @@ func TestFailedMachineFollowsItsNode(t *testing.T) {
 			}, want: []v1alpha1.MachineState{stFailed}},
 		{name: "a node that refused the template and then went down is Off",
 			reason: reasonTemplateRejected, node: cutOffNode(), want: []v1alpha1.MachineState{stFailed, stOff}},
-		{name: "a drain timeout from 0.8.6 goes back to Ready, and from there to Off when the node has died",
-			reason: oldDrainTimeout, node: cutOffNode(), want: []v1alpha1.MachineState{stFailed, stReady, stOff}},
+		{name: "a state set to Failed by hand goes back to Ready, and from there to Off when the node has died",
+			reason: editedByHand, node: cutOffNode(), want: []v1alpha1.MachineState{stFailed, stReady, stOff}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

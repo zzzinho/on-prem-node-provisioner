@@ -93,8 +93,8 @@ func idleMachine() *v1alpha1.Machine {
 	return sdMachine("a", stReady, &since)
 }
 
-// drainingMachine is Machine "a", its drain started since ago for by; "" is a drain
-// 0.9.0 started, which did not say.
+// drainingMachine is Machine "a", its drain started since ago for by; "" is a status
+// edited by hand, which does not say.
 func drainingMachine(by string, since time.Duration) *v1alpha1.Machine {
 	m := idleMachine()
 	start := metav1.NewTime(time.Now().Truncate(time.Second).Add(-since))
@@ -157,8 +157,8 @@ func TestScaleDownStopsAtAPod(t *testing.T) {
 		{name: "the pod arrives after the cordon", machine: idleMachine(), node: upNode(), arrives: cordoned},
 		{name: "drain.force does not make scale-down evict", machine: idleMachine(), node: upNode(), force: true, arrives: picked},
 		{name: "a controller that was away past the drain timeout does not count one", machine: drainingMachine(drainByScaleDown, time.Hour), node: onpCordonedReadyNode("a")},
-		{name: "a drain 0.9.0 started, which does not say who asked for it", machine: drainingMachine("", drainPollInterval), node: onpCordonedReadyNode("a")},
-		{name: "a drain 0.9.0 started, with its drain-now left on the Machine", machine: leftover, node: onpCordonedReadyNode("a")},
+		{name: "a drain that does not say who asked for it, its status edited by hand", machine: drainingMachine("", drainPollInterval), node: onpCordonedReadyNode("a")},
+		{name: "a drain that does not say who asked for it, with a drain-now on the Machine", machine: leftover, node: onpCordonedReadyNode("a")},
 		{name: "an operator's cordon stays", machine: idleMachine(), node: operatorCordon, arrives: picked, keepsCordon: true},
 	}
 	for _, tt := range tests {
