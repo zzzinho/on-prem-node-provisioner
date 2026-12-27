@@ -32,7 +32,8 @@ ONP controls the power of physical nodes, so a compromise of the components belo
 ### onp-wol-agent (hostNetwork DaemonSet) and the bearer token
 
 - It runs with `hostNetwork: true` because a Wake-on-LAN magic packet is an L2 broadcast. For this reason, a NetworkPolicy cannot block the `/wake` endpoint.
-- A bearer token shared with the controller protects `/wake` (`wolAgent.auth.enabled`, on by default). If you turn the token off, any Pod in the cluster and any host on the same L2 segment can wake any MAC address. Do not turn it off.
+- A bearer token shared with the controller protects `/wake` (`wolAgent.auth.enabled`, on by default). If you turn the token off, any Pod in the cluster and any host that can reach this port can wake any MAC address. Do not turn it off.
+- The token does not cover everything. Wake-on-LAN itself has no authentication, so a host on the same L2 segment can send a magic packet directly, without the wol-agent. `/wake` is also plain HTTP, so anyone who can see the traffic between the controller and the agent can read the token.
 - When the chart manages the Secret, it generates a random token at installation and reuses it on upgrade. Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set `wolAgent.auth.existingSecret` to a Secret that you created yourself.
 - Anyone who can read the Secret that holds the token can wake nodes. Keep read access to Secrets in the installation namespace narrow.
 - The wol-agent has no Kubernetes API permissions. No Role is bound to its ServiceAccount, and it does not mount a token (`automountServiceAccountToken: false`).
@@ -41,4 +42,5 @@ ONP controls the power of physical nodes, so a compromise of the components belo
 
 - With cluster-wide permissions, the controller can `patch` Nodes (cordon, labels, taints), `delete` Nodes (`nodeRetention: Delete`), and evict Pods through `pods/eviction`. It does not delete Pods directly, and it respects PDBs.
 - The full rules are in [`config/rbac/role.yaml`](config/rbac/role.yaml) and the chart's [`clusterrole.yaml`](charts/onp/templates/clusterrole.yaml). Anyone who takes over the controller's ServiceAccount can drain nodes and power them off, so do not share the ServiceAccount with other workloads.
+- A user who can create Pods can wake nodes with a Pod that cannot be scheduled. Set `maxNodes` to limit this (the default is no limit).
 - Write access to `NodePool` and `Machine` is control over node power. Grant RBAC for these CRDs only to cluster operators.
