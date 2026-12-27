@@ -104,31 +104,38 @@ func (c *cycle) addLargerNode(maxNodes *int32) {
 // TestPodNoNodeTakesDoesNotCyclePower runs all four reconcilers for days around a
 // pod that fits every Machine by the rules ONP knows, and that the scheduler never
 // places. The waits after each futile wake of a Machine are 1, 2, 4, 8, 16 and then 24
-// hours, so each boots about 0, 1, 3, 7, 15, 31, 55 and 79 hours in.
+// hours, so each boots about 0, 1, 3, 7, 15, 31, 55 and 79 hours in. A node that
+// another pod uses first, and that is powered off soon after, takes two boots each time
+// to have been open to the pod for long enough.
 func TestPodNoNodeTakesDoesNotCyclePower(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		after time.Duration
-		nodes []string
+		name          string
+		after         time.Duration
+		visit         time.Duration
+		nodes         []string
+		day, fourDays int // boots of each node in 24 and 96 hours
 	}{
-		{"node powered off a while after it settled", idleWindow, []string{cycleNode}},
-		{"node powered off the moment it settled", 0, []string{cycleNode}},
-		{"two nodes", idleWindow, []string{cycleNode, largerNode}},
-		{"two nodes powered off the moment they settled", 0, []string{cycleNode, largerNode}},
+		{"node powered off a while after it settled", idleWindow, 0, []string{cycleNode}, 5, 8},
+		{"node powered off the moment it settled", 0, 0, []string{cycleNode}, 5, 8},
+		{"two nodes", idleWindow, 0, []string{cycleNode, largerNode}, 5, 8},
+		{"two nodes powered off the moment they settled", 0, 0, []string{cycleNode, largerNode}, 5, 8},
+		{"another pod runs on the node for a minute after every boot", idleWindow, time.Minute, []string{cycleNode}, 5, 8},
+		{"another pod runs for a minute after every boot and the node is powered off the moment it settled", 0, time.Minute, []string{cycleNode}, 10, 16},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c := newRefusedCycle(t, tt.after, tt.nodes...)
+			c.visit = tt.visit
 			if len(tt.nodes) > 1 {
 				c.addLargerNode(nil)
 			}
 			events := c.run(24 * time.Hour)
 			for _, node := range tt.nodes {
-				if got := c.boots(node); got != 5 {
-					t.Errorf("%s booted %d times in 24 hours, want 5", node, got)
+				if got := c.boots(node); got != tt.day {
+					t.Errorf("%s booted %d times in 24 hours, want %d", node, got, tt.day)
 				}
 			}
 			if !eventWith(events, append(tt.nodes, corev1.EventTypeWarning, reasonScaleUpFutile)...) {
@@ -136,8 +143,8 @@ func TestPodNoNodeTakesDoesNotCyclePower(t *testing.T) {
 			}
 			c.run(72 * time.Hour)
 			for _, node := range tt.nodes {
-				if got := c.boots(node); got != 8 {
-					t.Errorf("%s booted %d times in 96 hours, want 8", node, got)
+				if got := c.boots(node); got != tt.fourDays {
+					t.Errorf("%s booted %d times in 96 hours, want %d", node, got, tt.fourDays)
 				}
 				if last := c.state(node); last != stOff {
 					t.Errorf("%s ends up %s, want Off", node, last)
@@ -482,6 +489,18 @@ func TestFutileWake(t *testing.T) {
 			want: []string{"a"},
 		},
 		{
+			name:   "the last wake was cut short: this one still gets its whole settle time before another Machine is woken",
+			others: []client.Object{b()},
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(110 * time.Second)
+				s.isDrained("a")
+				s.pass(time.Minute)
+				s.comesUp("a")
+				s.pass(time.Minute)
+			},
+		},
+		{
 			name: "the pod was recreated under its name: it is a new pod and wakes the node",
 			story: func(s *wakeStory) {
 				s.comesUp("a")
@@ -537,32 +556,36 @@ func TestFutileWakeHoldsEveryPodThatWaited(t *testing.T) {
 	}
 }
 
-// TestScaleUpFutileEvent: a pod whose every Machine is held back is told which and
-// until when, once per eventRepeatInterval, and is looked at again as the first hold
-// ends.
+// TestScaleUpFutileEvent: a pod whose last Machines to try are held back is told until
+// when, and what keeps it off the other ones, once per eventRepeatInterval. It is looked
+// at again as soon as any pod no Machine can be woken for, or as the first hold ends.
 func TestScaleUpFutileEvent(t *testing.T) {
 	t.Parallel()
 
-	s := newWakeStory(t, scaleMachine("b", map[string]string{"onp.io/pool": "gpu"}, "8", "8Gi", stOff))
+	gpu := map[string]string{"onp.io/pool": "gpu"}
+	s := newWakeStory(t, scaleMachine("b", gpu, "8", "8Gi", stOff),
+		scaleMachine("broken", gpu, "8", "8Gi", stFailed), scaleMachine("small", gpu, "2", "8Gi", stOff))
 	start := s.clock.Now()
 	s.comesUp("a")
 	s.pass(2 * time.Minute)
 	s.comesUp("b")
 	drainEvents(s.podRec)
 	s.pass(2*time.Minute + 270*time.Second)
-	want := []string{"Warning ScaleUpFutile the pod was not scheduled on Machines that were up with room for it and no other workload " +
-		"(see its FailedScheduling Event); not waking them again for it: " +
-		"a: until " + start.Add(62*time.Minute).Format(time.RFC3339) + "; b: until " + start.Add(64*time.Minute).Format(time.RFC3339)}
+	want := []string{"Warning ScaleUpFutile no Machine to wake for this pod, which was not scheduled on a node that was up and free for it " +
+		"(see its FailedScheduling Event): " +
+		"a: not waking it again until " + start.Add(62*time.Minute).Format(time.RFC3339) +
+		"; b: not waking it again until " + start.Add(64*time.Minute).Format(time.RFC3339) +
+		"; broken: it is Failed; small: insufficient cpu: requests 3 > allocatable 2"}
 	if got := drainEvents(s.podRec); !slices.Equal(got, want) {
 		t.Errorf("Events:\n got %q\nwant %q", got, want)
 	}
 
-	if got := s.reconcilePod(t).RequeueAfter; got != eventRepeatInterval {
-		t.Errorf("early in the hold: looked at again after %s, want %s", got, eventRepeatInterval)
+	if got := s.reconcilePod(t).RequeueAfter; got != noFitRequeue {
+		t.Errorf("early in the hold: looked at again after %s, want %s", got, noFitRequeue)
 	}
-	s.clock.SetTime(start.Add(61 * time.Minute))
-	if got := s.reconcilePod(t).RequeueAfter; got != time.Minute {
-		t.Errorf("a minute before the first hold ends: looked at again after %s, want 1m", got)
+	s.clock.SetTime(start.Add(61*time.Minute + 30*time.Second))
+	if got := s.reconcilePod(t).RequeueAfter; got != 30*time.Second {
+		t.Errorf("half a minute before the first hold ends: looked at again after %s, want 30s", got)
 	}
 }
 

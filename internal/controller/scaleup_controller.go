@@ -168,13 +168,16 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// maxedMsg explains a pool whose only obstacle to hosting this pod is its
 		// maxNodes cap, so we can warn precisely (empty when none applies).
 		maxedMsg string
-		// maxedRecheck is how soon a maxed pool should be judged again.
-		maxedRecheck = noFitRequeue
+		// recheck is how soon to look again when no Machine can be woken for now:
+		// sooner than noFitRequeue when a cap slot or a futile hold lapses before.
+		recheck = noFitRequeue
 		// coolingUntil is the soonest a cooling-down pool's interval lifts, so the
 		// pod can be requeued exactly then rather than on the slow noFit cadence.
 		coolingUntil time.Time
 		// notWoken says, per Machine, why it cannot be woken for this pod.
 		notWoken = map[string]string{}
+		// futile says one of them is held back after a futile wake (see podWake).
+		futile bool
 	)
 	for i := range pools.Items {
 		pool := &pools.Items[i]
@@ -199,7 +202,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{}, err
 		}
 		if maxed {
-			maxedRecheck = min(maxedRecheck, r.capRecheck(machines.Items))
+			recheck = min(recheck, r.capRecheck(machines.Items))
 		}
 		poolCoolingUntil := r.coolingUntil(pool)
 
@@ -219,11 +222,14 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				real, bound = standInNode(m, bound)
 			}
 			fit := scheduler.Fit(&pod, nodeForMachine(m, pool, real, bound), volumesAllow)
-			held, err := r.heldBack(ctx, wake, m, fit.Fits && real != nil && isNodeReady(real), now)
+			held, err := r.heldUntil(ctx, wake, m, fit.Fits && real != nil && isNodeReady(real), now)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			if held {
+			if now.Before(held) {
+				futile = true
+				recheck = min(recheck, held.Sub(now))
+				notWoken[m.Name] = "not waking it again until " + held.UTC().Format(time.RFC3339)
 				continue
 			}
 			if fit.Fits && (isWaking(m) || settleRemaining(m, now) > 0) {
@@ -309,20 +315,21 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// eventRepeatInterval — and re-check on the slow cadence in case the cap or
 		// membership changes, or sooner when a held slot lapses.
 		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, corev1.EventTypeWarning, reasonScaleUpBlocked, maxedMsg)
-		return ctrl.Result{RequeueAfter: maxedRecheck}, nil
-	}
-
-	if wait := r.reportHolds(&pod, wake, now); wait > 0 {
-		return ctrl.Result{RequeueAfter: wait}, nil
+		return ctrl.Result{RequeueAfter: recheck}, nil
 	}
 
 	// Nothing in any pool can host this pod right now. Say why, and re-check on a
 	// slower cadence so a Machine added or relabelled later is reconsidered.
 	if len(notWoken) > 0 {
-		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, corev1.EventTypeNormal, reasonNoFittingMachine, "no Machine to wake for this pod: "+perMachine(notWoken))
+		eventtype, reason, message := corev1.EventTypeNormal, reasonNoFittingMachine, "no Machine to wake for this pod"
+		if futile {
+			eventtype, reason = corev1.EventTypeWarning, reasonScaleUpFutile
+			message += ", which was not scheduled on a node that was up and free for it (see its FailedScheduling Event)"
+		}
+		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, eventtype, reason, message+": "+perMachine(notWoken))
 	}
 	logger.V(1).Info("no fitting off machine for pod", "pod", req.NamespacedName)
-	return ctrl.Result{RequeueAfter: noFitRequeue}, nil
+	return ctrl.Result{RequeueAfter: recheck}, nil
 }
 
 // whyNotWakeable says why a Machine cannot be woken for a pod, or "" when only its

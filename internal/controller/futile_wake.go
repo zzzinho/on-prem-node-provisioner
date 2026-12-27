@@ -28,15 +28,15 @@ const (
 	maxFutileHold   = 24 * time.Hour
 )
 
-// reasonScaleUpFutile is the Event reason emitted on a Pod while every Machine that
-// could be woken for it is held back after a futile wake.
+// reasonScaleUpFutile is the Event reason emitted on a Pod that no Machine can be woken
+// for, instead of NoFittingMachine, when one or more are held back after a futile wake.
 const reasonScaleUpFutile = "ScaleUpFutile"
 
 // podWake is what became of the wakes one pending pod waited for, by Machine name.
 type podWake struct {
 	uid types.UID
-	// awaited has the wakes the pod is waiting for: its own, or one already in
-	// flight for another pod that would serve it too.
+	// awaited has the Machines whose wake the pod waited for, its own wake or one in
+	// flight for another pod that would serve it too, until one turns out futile.
 	awaited map[string]awaitedWake
 	// holds has the hold that followed the last futile wake of each Machine. One
 	// that is over stays, for the next to double.
@@ -49,14 +49,14 @@ type futileHold struct {
 	until  time.Time
 }
 
-// awaitedWake is what the pod's reconciles saw of one Machine while it was Ready.
+// awaitedWake is how long the node of a Machine has been open to the pod: Ready, with
+// room for it and no other workload.
 type awaitedWake struct {
-	// readyAt is when the Machine went Ready, set once its node was seen with room
-	// for the pod and no workload.
-	readyAt time.Time
-	// shared says another workload was seen on the node. The pod may have been kept
-	// off by it, so this wake says nothing about the pod.
-	shared bool
+	// since is when the node came open: when it went Ready, or was last seen not open.
+	// It is zero until the Machine is seen Ready.
+	since time.Time
+	// before is how long it was open in earlier wakes, each drained too soon to judge.
+	before time.Duration
 }
 
 // await notes that the pod waits for the named Machine's wake.
@@ -66,26 +66,29 @@ func (w *podWake) await(machine string) {
 	}
 }
 
-// observe takes in what an awaited Machine looks like now and reports whether its
-// wake was futile: the node settled, usable (Ready, and the pod fits it) and with no
-// other workload, and the pod is still pending. A Machine that left Ready between
-// two looks, as it does under a short consolidateAfter, is judged by the last one if
-// its drain began after it settled. A failed boot or a lost node has no such drain.
-func (w *podWake) observe(m *v1alpha1.Machine, usable, occupied bool, now time.Time) bool {
+// observe takes in what an awaited Machine looks like now, and whether its node is open
+// to the pod. It reports whether the wake was futile: the node was open for readySettle
+// and the pod is still pending. A node powered off between two looks was open until its
+// drain began; a failed boot or a lost node has no such drain. A node that other
+// workload used first may be drained sooner than that on every wake, so the time it was
+// open adds up over wakes.
+func (w *podWake) observe(m *v1alpha1.Machine, open bool, now time.Time) bool {
 	seen := w.awaited[m.Name]
 	if m.Status.State != v1alpha1.MachineStateReady {
-		delete(w.awaited, m.Name)
-		drain := m.Status.DrainStartTime
-		return !seen.shared && !seen.readyAt.IsZero() && drain != nil && drain.Sub(seen.readyAt) >= readySettle
-	}
-	seen.shared = seen.shared || occupied
-	if usable && !seen.shared {
-		if c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady); c != nil {
-			seen.readyAt = c.LastTransitionTime.Time
+		if drain := m.Status.DrainStartTime; drain != nil && !seen.since.IsZero() {
+			seen.before += drain.Sub(seen.since)
 		}
+		seen.since = time.Time{}
+		w.awaited[m.Name] = seen
+		return seen.before >= readySettle
+	}
+	if c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady); !open || c == nil {
+		seen.since = now
+	} else if c.LastTransitionTime.After(seen.since) {
+		seen.since = c.LastTransitionTime.Time
 	}
 	w.awaited[m.Name] = seen
-	return usable && !seen.shared && settleRemaining(m, now) <= 0
+	return now.Sub(seen.since) >= readySettle
 }
 
 // hold begins the wait after a futile wake of the named Machine.
@@ -101,41 +104,21 @@ func (w *podWake) keepOnly(members map[string]int) {
 	maps.DeleteFunc(w.holds, func(name string, _ futileHold) bool { return members[name] == 0 })
 }
 
-// heldBack judges the wake of m, if the pod waited for it (see podWake.observe), and
-// reports whether m is held back from the pod after a futile one. A Machine held back
-// is neither woken for the pod nor waited for when another pod wakes it: it is known
-// not to take this one.
-func (r *ScaleUpReconciler) heldBack(ctx context.Context, w *podWake, m *v1alpha1.Machine, usable bool, now time.Time) (bool, error) {
+// heldUntil judges the wake of m, if the pod waited for it (see podWake.observe), and
+// returns until when m is held back from the pod, a time gone by when it is not. A
+// Machine held back is neither woken for the pod nor waited for when another pod wakes
+// it: it is known not to take this one.
+func (r *ScaleUpReconciler) heldUntil(ctx context.Context, w *podWake, m *v1alpha1.Machine, usable bool, now time.Time) (time.Time, error) {
 	if _, ok := w.awaited[m.Name]; ok {
 		workload, err := podsKeepingNodeOn(ctx, r.Client, m.Spec.NodeName)
 		if err != nil {
-			return false, fmt.Errorf("list workload pods on node %q: %w", m.Spec.NodeName, err)
+			return time.Time{}, fmt.Errorf("list workload pods on node %q: %w", m.Spec.NodeName, err)
 		}
-		if w.observe(m, usable, len(workload) > 0, now) {
+		if w.observe(m, usable && len(workload) == 0, now) {
 			w.hold(m.Name, now)
 		}
 	}
-	return now.Before(w.holds[m.Name].until), nil
-}
-
-// reportHolds tells the operator which Machines are held back from the pod and until
-// when. It returns how soon to look again, at the end of the first hold or when the
-// Event is due again, and zero when no Machine is held back.
-func (r *ScaleUpReconciler) reportHolds(pod *corev1.Pod, w *podWake, now time.Time) time.Duration {
-	held := map[string]string{}
-	recheck := eventRepeatInterval
-	for name, h := range w.holds {
-		if now.Before(h.until) {
-			held[name] = "until " + h.until.UTC().Format(time.RFC3339)
-			recheck = min(recheck, h.until.Sub(now))
-		}
-	}
-	if len(held) == 0 {
-		return 0
-	}
-	r.repeats.Event(r.Recorder, now, pod, corev1.EventTypeWarning, reasonScaleUpFutile,
-		"the pod was not scheduled on Machines that were up with room for it and no other workload (see its FailedScheduling Event); not waking them again for it: "+perMachine(held))
-	return recheck
+	return w.holds[m.Name].until, nil
 }
 
 // podWakes holds the podWake of every pod that needs a node, in process memory only:

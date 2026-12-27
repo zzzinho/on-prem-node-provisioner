@@ -60,7 +60,8 @@ type cycle struct {
 	hostOn      map[string]bool // a power-on started a boot that no power-off has ended
 	poweringOff map[string]bool // the Machine was ShuttingDown at the last look
 	work        func(context.Context, client.Client) error
-	refused     []string // nodes the scheduler places no pod on, for a reason the fit does not model
+	refused     []string      // nodes the scheduler places no pod on, for a reason the fit does not model
+	visit       time.Duration // how long another pod runs on every node that comes up, zero for none
 	workAt      time.Time
 	states      map[string][]v1alpha1.MachineState // by Machine
 	drainingAt  time.Time
@@ -264,7 +265,12 @@ func (c *cycle) registerNode(ctx context.Context, m *v1alpha1.Machine) error {
 	n := readyNode(m.Name)
 	n.Status.Allocatable = m.Spec.Capacity.DeepCopy()
 	n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(c.clock.Now())
-	return c.raw.Create(ctx, n)
+	if err := c.raw.Create(ctx, n); err != nil || c.visit == 0 {
+		return err
+	}
+	visitor := boundPod("visitor", m.Name, "1")
+	c.later(c.visit, func(ctx context.Context) error { return c.raw.Delete(ctx, visitor) })
+	return c.raw.Create(ctx, visitor)
 }
 
 // hostDown is the node controller reporting the NotReady a powered-off host
