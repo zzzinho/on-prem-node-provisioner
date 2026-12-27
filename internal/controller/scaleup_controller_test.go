@@ -108,6 +108,16 @@ func pendingPod(cpu, mem string, unsched bool) *corev1.Pod {
 	return pod
 }
 
+// podWithClaim builds a pending scale-up candidate that mounts the named claim.
+func podWithClaim(claim string) *corev1.Pod {
+	pod := pendingPod("1", "1Gi", true)
+	pod.Spec.Volumes = []corev1.Volume{{
+		Name:         "data",
+		VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}},
+	}}
+	return pod
+}
+
 func newScaleUpReconciler(t *testing.T, rec record.EventRecorder, objs ...client.Object) (*ScaleUpReconciler, client.Client) {
 	t.Helper()
 	cl := suFakeClient(t, objs...)
@@ -163,7 +173,7 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 		pod       *corev1.Pod
 		machines  []client.Object
 		wantWoken []string // exact set of machines expected to carry wake-now
-		wantEvent bool
+		wantEvent bool     // ScaleUp on the Machine and the Pod
 	}{
 		{
 			name: "one off fitting machine is woken",
@@ -339,6 +349,18 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 			wantEvent: true,
 		},
 		{
+			name: "the taint Cilium keeps on a node whose agent is down does not block the wake",
+			pod:  pendingPod("1", "1Gi", true),
+			machines: []client.Object{
+				scaleMachine("g1", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
+				offNode("g1", func(n *corev1.Node) {
+					n.Spec.Taints = []corev1.Taint{{Key: "node.cilium.io/agent-not-ready", Effect: corev1.TaintEffectNoSchedule}}
+				}),
+			},
+			wantWoken: []string{"g1"},
+			wantEvent: true,
+		},
+		{
 			name: "pods still bound to the off node take their share of its capacity",
 			pod:  pendingPod("3500m", "1Gi", true),
 			machines: []client.Object{
@@ -414,14 +436,7 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 		},
 		{
 			name: "pod whose volume lives on one node wakes that node, not a smaller one",
-			pod: func() *corev1.Pod {
-				p := pendingPod("1", "1Gi", true)
-				p.Spec.Volumes = []corev1.Volume{{
-					Name:         "data",
-					VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}},
-				}}
-				return p
-			}(),
+			pod:  podWithClaim("data"),
 			machines: []client.Object{
 				scaleMachine("small", gpu, "2", "4Gi", v1alpha1.MachineStateOff),
 				scaleMachine("holder", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
@@ -442,6 +457,23 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 			},
 			wantWoken: []string{"holder"},
 			wantEvent: true,
+		},
+		{
+			name: "pod whose claim is not bound yet wakes a machine: its volume is provisioned where it lands",
+			pod:  podWithClaim("data"),
+			machines: []client.Object{
+				scaleMachine("g1", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
+				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default"}},
+			},
+			wantWoken: []string{"g1"},
+			wantEvent: true,
+		},
+		{
+			name:      "pod whose claim does not exist wakes nothing",
+			pod:       podWithClaim("data"),
+			machines:  []client.Object{scaleMachine("g1", gpu, "4", "8Gi", v1alpha1.MachineStateOff)},
+			wantWoken: nil,
+			wantEvent: false,
 		},
 		{
 			name: "machine outside any pool selector is not considered",
@@ -500,9 +532,8 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 				}
 			}
 
-			gotEvent := len(rec.Events) > 0
-			if gotEvent != tt.wantEvent {
-				t.Errorf("event recorded = %v, want %v", gotEvent, tt.wantEvent)
+			if got := eventWith(drainEvents(rec), " "+reasonScaleUp+" "); got != tt.wantEvent {
+				t.Errorf("ScaleUp event recorded = %v, want %v", got, tt.wantEvent)
 			}
 		})
 	}

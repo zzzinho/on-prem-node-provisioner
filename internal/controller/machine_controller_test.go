@@ -29,6 +29,7 @@ import (
 // CanPowerOn capability so the reconciler proceeds past the gate.
 type fakeProvider struct {
 	powerOnCalls int
+	poweredOn    []*v1alpha1.Machine // the Machine of each call
 	powerOnErr   error
 }
 
@@ -38,8 +39,9 @@ func (p *fakeProvider) Capabilities() power.Capabilities {
 	return power.Capabilities{CanPowerOn: true}
 }
 
-func (p *fakeProvider) PowerOn(context.Context, *v1alpha1.Machine) error {
+func (p *fakeProvider) PowerOn(_ context.Context, m *v1alpha1.Machine) error {
 	p.powerOnCalls++
+	p.poweredOn = append(p.poweredOn, m)
 	return p.powerOnErr
 }
 
