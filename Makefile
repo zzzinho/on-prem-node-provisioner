@@ -41,8 +41,9 @@ build: ## Compile all packages to check they build (no binaries are kept).
 	go build ./...
 
 .PHONY: test
-test: ## Run all tests.
+test: ## Run all tests, including the CRD schema checks in their own module.
 	go test ./...
+	cd test/crdvalidation && go test ./...
 
 .PHONY: fmt
 fmt: ## Format all Go source.

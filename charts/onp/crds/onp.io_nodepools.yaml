@@ -67,11 +67,16 @@ spec:
                 description: Cooldown rate-limits scale decisions.
                 properties:
                   scaleDown:
-                    description: ScaleDown is the minimum interval between power-off
-                      decisions.
+                    description: |-
+                      ScaleDown is the minimum interval between power-off decisions. A Go
+                      duration ("5m", "1h30m", "0"; no day unit or space) that is not negative.
+                    pattern: ^[+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|[µμ]s|ms|s|m|h))+)$
                     type: string
                   scaleUp:
-                    description: ScaleUp is the minimum interval between wake decisions.
+                    description: |-
+                      ScaleUp is the minimum interval between wake decisions. A Go duration
+                      ("30s", "1h30m", "0"; no day unit or space) that is not negative.
+                    pattern: ^[+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|[µμ]s|ms|s|m|h))+)$
                     type: string
                 type: object
               disruption:
@@ -83,7 +88,11 @@ spec:
                       drains and powers it off. A nil pointer disables automatic scale-down for the
                       pool even when consolidationPolicy is WhenEmpty: ONP will not power a node off
                       without an explicit delay, so an operator never loses an idle node by leaving
-                      this unset. 0 means drain as soon as the node is observed empty.
+                      this unset. 0 means drain as soon as the node is observed empty. Written as
+                      a Go duration: "90s", "1h30m", "1.5h" or "0"; units are ns, us, ms, s, m and
+                      h, and a day or a space ("5 minutes") is not accepted. It must not be
+                      negative.
+                    pattern: ^[+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|[µμ]s|ms|s|m|h))+)$
                     type: string
                   consolidationPolicy:
                     description: |-
@@ -120,9 +129,12 @@ spec:
                   timeoutSeconds:
                     description: |-
                       TimeoutSeconds bounds how long a drain may run before it stops. A nil
-                      pointer means the controller default (300s).
+                      pointer means the controller default (300s). It must be at least 20: a drain
+                      waits 10 seconds after the cordon for the scheduler to see it before it
+                      judges the node empty, and then checks every 10 seconds, so a shorter
+                      timeout can fail even an empty node. Leave more room for real evictions.
                     format: int32
-                    minimum: 0
+                    minimum: 20
                     type: integer
                 type: object
               machineSelector:
@@ -221,7 +233,9 @@ spec:
                     description: Labels are merged onto the backing Node.
                     type: object
                   taints:
-                    description: Taints are applied to the backing Node.
+                    description: |-
+                      Taints are applied to the backing Node. Each needs a key and one of the
+                      three effects Kubernetes accepts; the Node update is refused otherwise.
                     items:
                       description: |-
                         The node this Taint is attached to has the "effect" on
@@ -250,11 +264,20 @@ spec:
                       - effect
                       - key
                       type: object
+                      x-kubernetes-validations:
+                      - message: a taint key must not be empty
+                        rule: self.key != ''
+                      - message: a taint effect must be NoSchedule, PreferNoSchedule
+                          or NoExecute
+                        rule: self.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute']
                     type: array
                 type: object
             required:
             - machineSelector
             type: object
+            x-kubernetes-validations:
+            - message: minNodes must not exceed maxNodes
+              rule: '!has(self.maxNodes) || self.minNodes <= self.maxNodes'
           status:
             description: |-
               NodePoolStatus is the observed state of a NodePool: the membership aggregate
