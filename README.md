@@ -308,7 +308,7 @@ for kind in nodepools machines; do
 done
 ```
 
-status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 고친 새 파일을 준비만 하고, 5에서 반영합니다. 새 CRD 가 설치되기 전에 반영하면 적용이 실패합니다. `onp-values.yaml` 에 `onp.io/` 키가 있으면 새 이름으로 바꿉니다.
+status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 고친 새 파일을 준비만 하고, 5에서 반영합니다. 새 CRD 가 설치되기 전에 반영하면 적용이 실패합니다. `onp-values.yaml` 에 `onp.io/` 키가 있으면 새 이름으로 바꾸고, 4의 "바뀐 Helm 값" 목록대로 고칩니다. Argo CD 로 배포했다면 Application 의 Helm 값을 똑같이 고칩니다. 옛 키를 남기면 새 기본값과 합쳐져, 6에서 옛 라벨을 지울 때 ONP 파드가 갈 노드를 잃습니다.
 
 0.8.6 이하라면 새 CRD 가 거부하는 값이 있을 수 있습니다. 지금 `./scripts/check-existing-objects.sh` 로 찾아 `onp-new-*.json` 을 고칩니다. 읽기만 하는 스크립트이고, 새 CRD 를 설치하기 전에 돌립니다.
 
@@ -342,6 +342,8 @@ kubectl get pods -A -o json \
 
 Deployment 같은 파드 템플릿에도 새 어노테이션을 더합니다. 그러지 않으면 다시 만들어진 파드가 보호를 잃습니다.
 
+kubelet 의 `--node-labels` 로 `onp.io/managed` 나 `onp.io/always-on` 을 단다면 거기에도 새 라벨을 더합니다. 그러지 않으면 꺼지면서 지워졌다가 다시 등록된 Node 에 새 라벨이 없어, shutdown-agent 가 뜨지 않고 끄기가 실패합니다.
+
 **4. 옛 ONP 를 지우고 새 버전을 설치합니다.** 새 버전의 이미지를 먼저 준비합니다. 직접 빌드한다면 옛 이미지와 다른 태그를 씁니다. 같은 태그를 다시 쓰면 이미지를 이미 받아 둔 노드에서 옛 바이너리가 뜨고, 새 객체를 읽지 못합니다.
 
 ```bash
@@ -350,7 +352,7 @@ make docker-push REGISTRY=<your-registry>/onp TAG=<new-tag>
 helm uninstall onp -n onp-system --wait
 kubectl -n onp-system get pods   # 옛 ONP 파드가 없어야 합니다
 
-helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
+helm install onp ./charts/onp -n onp-system --create-namespace -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
 `onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다.
@@ -385,7 +387,7 @@ kubectl get machines.onp.zzzinho.github.io
 
 Node 가 Ready 면 새 Machine 은 전원 명령 없이 `Ready` 가 됩니다. Ready 가 아니면 `Off` 로 시작합니다.
 
-**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다. 워크로드의 `nodeSelector`·affinity 나 kubelet 의 `--node-labels` 에 `onp.io/managed`, `onp.io/always-on` 이 있으면 새 이름으로 먼저 바꿉니다. 그러지 않으면 그 파드가 Pending 으로 남거나, 다시 등록된 Node 에 새 라벨이 없습니다.
+**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다. 워크로드의 `nodeSelector`·affinity 에 `onp.io/managed`, `onp.io/always-on` 이 있으면 새 이름으로 먼저 바꿉니다. 그러지 않으면 그 파드가 Pending 으로 남습니다. kubelet 의 `--node-labels` 에서도 옛 라벨을 뺍니다.
 
 ```bash
 kubectl label node --all onp.io/always-on- onp.io/managed-
@@ -397,7 +399,7 @@ kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
 
 파드 템플릿의 옛 어노테이션도 지웁니다.
 
-**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 새 이미지 태그와 함께 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 의 옛 객체에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 `Prune=false` 라 남습니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
+**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 새 이미지 태그와 함께 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 의 옛 객체에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 0.8.2 부터 `Prune=false` 라 남습니다. 그 전 버전에서는 prune 이 옛 CRD 와 객체를 지울 수 있으니 prune 을 끄고 sync 합니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
 
 #### 0.9.0 이하에서 올릴 때: drain 이 내리는 파드
 
