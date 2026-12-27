@@ -78,7 +78,7 @@ stateDiagram-v2
 
 fit 판단은 시뮬레이션이고 실제 배치는 kube-scheduler 가 합니다. preferred affinity, 파드 간 affinity/anti-affinity, topology spread, host port, 볼륨 개수 제한은 보지 않습니다. 파드가 쓰는 PVC 가 아직 없으면 어떤 노드도 깨우지 않습니다.
 
-그래서 켠 노드에 파드가 올라가지 않을 수 있습니다. 노드가 Ready 가 된 지 2분이 지났고 다른 워크로드가 없는데도 파드가 그대로면, ONP 는 1시간 동안 그 파드를 위해 그 노드를 깨우지 않습니다. 맞는 다른 노드가 있으면 그 노드를 깨웁니다. 같은 노드가 다시 헛되이 켜지면 그 노드를 깨우지 않는 시간을 두 배씩, 최대 24시간까지 늘립니다. 깨우거나 기다릴 다른 노드가 없으면 파드에 `ScaleUpFutile` Event 가 납니다. 이 기록은 컨트롤러 메모리에만 있어서, 컨트롤러가 재시작하면 그 파드를 위해 노드마다 한 번 더 깨울 수 있습니다.
+그래서 켠 노드에 파드가 올라가지 않을 수 있습니다. 노드가 Ready 이고 다른 워크로드 없이 2분 동안 비어 있었는데도 파드가 그대로면, ONP 는 1시간 동안 그 파드를 위해 그 노드를 깨우지 않습니다. 노드가 2분을 채우지 못하고 꺼지면, 비어 있던 시간을 다음에 켰을 때 이어서 셉니다. 맞는 다른 노드가 있으면 그 노드를 깨웁니다. 같은 노드가 다시 헛되이 켜지면 그 노드를 깨우지 않는 시간을 두 배씩, 최대 24시간까지 늘립니다. 깨우거나 기다릴 다른 노드가 없으면 파드에 `ScaleUpFutile` Event 가 납니다. 이 기록은 컨트롤러 메모리에만 있어서, 컨트롤러가 재시작하면 그 파드를 위해 노드마다 한 번 더 깨울 수 있습니다.
 
 ### Scale-down
 
@@ -341,7 +341,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   - 먼저 `kubectl describe pod <이름>` 으로 파드의 Event 를 봅니다. ONP 가 깨우지 않은 이유가 나옵니다.
     - `NoFittingMachine`: 이 파드를 위해 깨울 Machine 이 없습니다. Machine 마다 이유(부족한 자원, 맞지 않는 라벨·taint, 없는 PVC, 이미 켜져 있음, `Failed`)를 다섯 대까지 적습니다.
     - `ScaleUpBlocked`: 맞는 Machine 이 있지만 풀이 `maxNodes` 에 닿았습니다.
-    - `ScaleUpFutile`: 켠 노드가 비어 있었는데도 파드가 올라가지 않았고, 깨우거나 기다릴 다른 Machine 이 없습니다. 그 파드를 위해 깨우지 않을 Machine 과 시각을 다섯 대까지 적습니다. 파드의 `FailedScheduling` Event 에서 원인(바인딩되지 않은 PVC, topology spread, 파드 간 affinity 등)을 찾아 고칩니다. 그 시각 전에 다시 깨우려면 파드를 다시 만들거나 Machine 에 `onp.io/wake-now` 를 답니다.
+    - `ScaleUpFutile`: 켠 노드가 비어 있었는데도 파드가 올라가지 않았고, 깨우거나 기다릴 다른 Machine 이 없습니다. 헛되이 켠 Machine 은 다시 깨우지 않을 시각을, 나머지 Machine 은 깨울 수 없는 이유를 합쳐서 다섯 대까지 적습니다. 파드의 `FailedScheduling` Event 에서 원인(바인딩되지 않은 PVC, topology spread, 파드 간 affinity 등)을 찾아 고칩니다. 그 시각 전에 다시 깨우려면 파드를 다시 만들거나 Machine 에 `onp.io/wake-now` 를 답니다.
   - wake 요청 자체가 실패하면(wol-agent 에 닿지 않음, 토큰 불일치 등) Machine 은 `Off` 에 머물고 `PowerOnFailed` Event 가 납니다. 컨트롤러가 15초마다 다시 시도하고(같은 에러의 `PowerOnFailed` 는 5분마다 납니다), 이번 깨우기의 첫 실패부터 `controller.powerOnRetryTimeout`(기본 30분)이 지나도 실패하면 `Failed`(reason `PowerOnTimeout`)로 옮기고 wake-now 를 지웁니다. 마지막 에러는 `PowerOnSucceeded` condition 메시지에 남습니다.
   - NIC 의 WoL 이 켜져 있는지 확인합니다(`ethtool <nic> | grep Wake-on` 이 `g`). 이 설정은 재부팅 뒤 풀릴 수 있으니 호스트에서 영속화하세요.
   - wol-agent 가 뜬 노드와 대상 노드가 같은 L2 세그먼트인지 확인합니다.
