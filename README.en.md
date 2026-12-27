@@ -269,6 +269,8 @@ All values are in [`charts/onp/values.yaml`](charts/onp/values.yaml).
 
 ### Upgrading
 
+If you upgrade from 0.9.0 or earlier, follow [the API group name procedure](#upgrading-from-090-or-earlier-the-api-group-name) instead of the commands below.
+
 ```bash
 helm upgrade onp ./charts/onp -n onp-system \
   --set image.registry=<your-registry> \
@@ -282,35 +284,113 @@ Helm does not update the CRDs in `crds/` during `helm upgrade`. It installs them
 
 If you deploy with Argo CD, it syncs `crds/` too, so you do not apply the CRDs separately. The CRDs carry `argocd.argoproj.io/sync-options: Prune=false`, so Argo CD does not prune them even if you switch to a revision without the CRD files. (Deleting the CRDs would delete every Machine and NodePool.)
 
+#### Upgrading from 0.9.0 or earlier: the API group name
+
+The API group and the prefix of ONP's labels and annotations changed from `onp.io` to `onp.zzzinho.github.io`. The project does not own the `onp.io` domain. The new version does not read the old names, and existing Machines and NodePools do not move over by themselves. Do not use `helm upgrade` for this upgrade. `helm upgrade` does not install the new CRDs in `crds/`.
+
+Keep the order. The old and new controllers use different Lease names for leader election, so they do not block each other. Create the new objects only after you remove the old ONP. While both CRDs exist, `machines` is ambiguous, so write the group too, as in `machines.onp.io`. The examples use the namespace `onp-system` and the release name `onp`. You need `kubectl`, `jq`, and the new version of the repository.
+
+**1. Back up and generate the new manifests.**
+
+```bash
+kubectl get nodepools.onp.io -o yaml > onp-old-nodepools.yaml
+kubectl get machines.onp.io -o yaml > onp-old-machines.yaml
+
+for kind in nodepools machines; do
+  kubectl get "$kind.onp.io" -o json | jq '{apiVersion: "v1", kind: "List", items: [.items[]
+    | {apiVersion: "onp.zzzinho.github.io/v1alpha1", kind,
+       metadata: ({name: .metadata.name, labels: .metadata.labels} | with_entries(select(.value != null))),
+       spec}]}' \
+    | sed 's#"onp\.io/managed"#"onp.zzzinho.github.io/managed"#g' > "onp-new-$kind.json"
+done
+```
+
+Status and annotations do not move. ONP does not read labels and taints that you chose, such as `onp.io/pool`, so keep them. If you keep the manifests in Git, change `apiVersion` and `onp.io/managed` there. If your Helm values have `onp.io/` keys, change them to the new name.
+
+With 0.8.6 or earlier, you may have values that the new CRDs reject. Find them now with `./scripts/check-existing-objects.sh` and fix `onp-new-*.json`. The script only reads. Run it before you install the new CRDs.
+
+**2. Wake every node with the old ONP.** Turn off automatic scale-down first.
+
+```bash
+kubectl get nodepools.onp.io -o name \
+  | xargs -I{} kubectl patch {} --type=merge -p '{"spec":{"disruption":{"consolidateAfter":null}}}'
+kubectl annotate machines.onp.io --all onp.io/wake-now=true --overwrite
+kubectl get machines.onp.io -w   # until all are Ready
+```
+
+With the nodes on, the old controller lifts its own cordons, and the Nodes of `nodeRetention: Delete` pools register again. If you move while a node is off, the new ONP reads the old cordon marker as an operator's cordon and does not wake that node. The record of a deleted Node (`status.lastNode`) is lost too, so a Pod that selects a kubelet label such as `kubernetes.io/os` does not wake it.
+
+**3. Add the new keys next to the old ones.** Do not remove the old keys yet. The new ONP reads only the new keys, so if you miss one, it can drain an always-on node.
+
+```bash
+kubectl label node -l onp.io/always-on=true onp.zzzinho.github.io/always-on=true
+kubectl label node -l onp.io/managed=true onp.zzzinho.github.io/managed=true
+
+kubectl get nodes -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/do-not-disrupt"] == "true") | .metadata.name' \
+  | while read -r node; do kubectl annotate node "$node" onp.zzzinho.github.io/do-not-disrupt=true; done
+
+kubectl get pods -A -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/do-not-disrupt"] == "true") | "\(.metadata.namespace) \(.metadata.name)"' \
+  | while read -r ns pod; do kubectl annotate pod -n "$ns" "$pod" onp.zzzinho.github.io/do-not-disrupt=true; done
+```
+
+Add the new annotation to Pod templates, such as those of Deployments, too. Otherwise a recreated Pod loses the protection.
+
+**4. Remove the old ONP and install the new version.**
+
+```bash
+helm uninstall onp -n onp-system --wait
+kubectl -n onp-system get pods   # no old ONP Pods
+
+helm install onp ./charts/onp -n onp-system \
+  --set image.registry=<your-registry> \
+  --set image.repository=onp
+```
+
+Pass the same values that you used for the installation. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
+
+If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
+
+```bash
+kubectl get nodes -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/cordoned-by-onp"] != null) | .metadata.name' \
+  | while read -r node; do
+      kubectl annotate node "$node" onp.zzzinho.github.io/cordoned-by-onp=true onp.io/cordoned-by-onp-
+    done
+```
+
+A node that you could not wake in a `nodeRetention: Delete` pool has no Node. If you need it, wake it once by setting `onp.zzzinho.github.io/wake-now=true` on the new Machine.
+
+**5. Create the new objects.** Create the NodePools first. ONP applies the pool template to the Node when the Machine becomes `Ready`.
+
+```bash
+kubectl apply --dry-run=server -f onp-new-nodepools.json -f onp-new-machines.json
+kubectl apply -f onp-new-nodepools.json
+kubectl apply -f onp-new-machines.json
+kubectl get machines.onp.zzzinho.github.io
+```
+
+If the Node is Ready, the new Machine becomes `Ready` without a power command. Otherwise it starts as `Off`.
+
+**6. Check the result, then remove the old things.** Deleting the old CRDs also deletes every old Machine and NodePool.
+
+```bash
+kubectl label node --all onp.io/always-on- onp.io/managed-
+kubectl annotate node --all onp.io/do-not-disrupt- onp.io/cordoned-by-onp-
+kubectl annotate pods -A --all onp.io/do-not-disrupt-
+kubectl delete crd machines.onp.io nodepools.onp.io
+kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
+```
+
+Remove the old annotation from Pod templates too.
+
+**If you deploy with Argo CD**, sync the new revision instead of the `helm` commands in step 4. If your NodePools are in Git, make the change of step 2 in Git. Leave the new Machines and NodePools out of this sync, and add them in step 5 after all old ONP Pods are gone. The old CRDs have `Prune=false`, so they stay. If another Application manages the old objects, it may prune them, so take the backup of step 1 first.
+
 #### Upgrading from 0.9.0 or earlier: Pods that a drain evicts
 
 - Automatic scale-down does not evict Pods. Up to 0.9.0, ONP evicted a Pod that arrived after ONP chose an empty node and before the cordon took effect, and then powered off the node. Now ONP records a `ScaleDownAborted` Event and returns the Machine to `Ready`.
 - Unless `drain.force` is set, a manual drain does not evict Pods without a controller either. A node with such a Pod stays on, and the Machine returns to `Ready` after the drain timeout. To power off the node as before, delete the Pod first or set `drain.force: true`.
-- A Machine that is `Draining` at the moment of the upgrade has no record of who started the drain. If its node has Pods, ONP does not evict them and returns the Machine to `Ready`. If it was a manual drain, set `onp.zzzinho.github.io/drain-now=true` again.
-- 0.9.0 used `onp.zzzinho.github.io/drain-now=true` for automatic scale-down too. The new version reads this value on a Machine that is still `Ready` as a request from an operator. 0.9.0 normally acts on it at once. If the controller was stopped, look for the value with `kubectl get machines -o yaml` and remove it before the upgrade.
-
-#### Upgrading from 0.8.6 or earlier: input validation
-
-From 0.9.0, the CRD schemas validate the values in the configuration table and the "Machine input validation" table above, and `kubectl apply` rejects a value that breaks a rule. Applying the new CRDs does not change or delete objects that are already stored. However, how the API server validates an update to an object that breaks a rule depends on the Kubernetes version. (The controller updates the annotations of Machines and the status of both resources.)
-
-- **1.30 or later.** The API server downgrades validation errors to warnings for the parts that an update leaves unchanged (CRD validation ratcheting). Updates to status, updates that change only annotations, and updates to fields other than the one that breaks the rule all pass. The CEL rules (`minNodes`/`maxNodes`, `power.wol`, `capacity`, `template.taints`) are different. The API server checks such a rule again when the part that the rule is attached to changes. These parts are, in order, `spec`, `spec.power`, `spec.capacity`, and the taint entry. If you edit that part and it still breaks the rule, the update is rejected.
-- **1.29 or earlier.** Ratcheting is off by default (it is alpha in 1.28 and 1.29). For an object that breaks a rule, the API server rejects updates to the object itself, including annotation updates. It also rejects status updates if the object breaks a CEL rule (the four above). If the controller's updates are rejected, the state machine stops, so find and fix these objects with the script below before you apply the new CRDs.
-
-```bash
-./scripts/check-existing-objects.sh   # needs kubectl and jq, and only reads
-```
-
-The script prints one line for each violation in a NodePool or Machine, and exits with 1 if there are any. CI checks that the script and the CRDs reach the same verdict. A stored NodePool with a duration that Go cannot parse, such as `5 minutes`, is a separate problem. It stops the controller from reading the whole NodePool list, regardless of this validation, so fix it first if you have one.
-
-#### Upgrading from 0.8.6 or earlier: `Failed` Machines
-
-Machines that are already `Failed` follow the new rules too. A Machine that stopped on a drain timeout returns to `Ready`. A Machine that failed to wake but whose Node is Ready now also moves to `Ready`.
-
-If a `Failed` Machine still has `onp.zzzinho.github.io/wake-now`, ONP wakes it right after the upgrade. If you do not want that, find such Machines before the upgrade and remove the annotation (`kubectl annotate machine <name> onp.zzzinho.github.io/wake-now-`).
-
-```bash
-kubectl get machines -o json | jq -r '.items[] | select(.status.state == "Failed" and .metadata.annotations["onp.zzzinho.github.io/wake-now"] == "true") | .metadata.name'
-```
 
 ## Observability
 

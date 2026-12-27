@@ -3,6 +3,7 @@
 **ONP (On-Prem Node Provisioner)** — pending 파드의 spec 을 보고 적합한 on-prem 물리 노드를 Wake-on-LAN 으로 깨우고, 비면 안전하게 drain 후 전원을 끄는 Kubernetes 컨트롤러. 전원 제어는 pluggable (Phase 1 = WoL, 이후 IPMI/Redfish 확장 예정).
 
 > 자세한 설계는 [`docs/DESIGN.md`](docs/DESIGN.md), 코드 작성 가이드는 [`CLAUDE.md`](CLAUDE.md) 참조.
+> 완료 항목의 `onp.io` 는 그때의 이름이다. 지금 API 그룹과 라벨·어노테이션 접두사는 `onp.zzzinho.github.io` 다.
 
 ---
 
@@ -427,7 +428,7 @@
   - [x] 나머지 실패는 운영자가 `onp.io/wake-now` 로 다시 시작한다. 끄기를 확인하지 못한 노드는 켜져 있을 수 있어 자동으로 풀지 않는다.
 - [ ] **실기 확인** — 0.9.0 을 배포해 며칠 쓰고, 문제가 없으면 1.0.0 으로 올린다. 위 둘은 지금 모킹한 테스트로만 확인했다.
 
-**남에게 배포하기로 하면 할 것** (지금은 하지 않는다): `onp.io/v1` API 와 `Machine` 이름 결정(Cluster API 와 겹친다), 공개 이미지·차트와 릴리스 노트, 1.x 호환성 약속 문서, RC 기간. 다른 사용자가 없으면 필요하지 않다.
+**남에게 배포하기로 하면 할 것** (지금은 하지 않는다): `onp.zzzinho.github.io/v1` API 와 `Machine` 이름 결정(Cluster API 와 겹친다), 공개 이미지·차트와 릴리스 노트, 1.x 호환성 약속 문서, RC 기간. 다른 사용자가 없으면 필요하지 않다.
 
 **알고 두는 결함**: Machine 둘이 같은 Node 를 가리키고 둘 다 `Off` 이면 scale-up 이 하나를 고른 뒤 깨우는 중으로 본다. 건강한 다른 Machine 이 있어도 파드가 계속 Pending 이다(시뮬레이션에서 12시간). 설정이 잘못됐을 때만 생기고 `DuplicateNode` Event 로 보인다.
 

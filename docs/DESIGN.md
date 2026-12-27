@@ -157,6 +157,8 @@ flowchart LR
 
 ONP는 두 개의 CRD를 도입한다: `NodePool` (정책)과 `Machine` (개별 물리 노드의 신원/전원 메타데이터). 아래는 **디자인 결정과 직접 얽힌 필드만** 추린 sketch다. 전체 스키마(검증 룰, 기본값, optional/required 표시 등)는 별도 reference doc에서 다룬다.
 
+API 그룹과 라벨·어노테이션 접두사는 `onp.zzzinho.github.io` 다. 공개한 뒤에는 바꾸기 어려운 이름이라, 남이 등록한 도메인과 겹치지 않게 프로젝트가 실제로 소유한 GitHub Pages 도메인을 쓴다.
+
 #### `NodePool` (sketch)
 
 ```yaml

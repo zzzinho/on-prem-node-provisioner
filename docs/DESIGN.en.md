@@ -157,6 +157,8 @@ Dotted lines are watches, thick arrows are physical side effects (sending a pack
 
 ONP introduces two CRDs: `NodePool` (policy) and `Machine` (the identity and power metadata of an individual physical node). Below is a sketch of **only the fields that bear directly on design decisions**. A separate reference doc covers the full schema (validation rules, defaults, optional/required markers, and so on).
 
+The API group and the prefix of labels and annotations are `onp.zzzinho.github.io`. These names are hard to change after publication, so ONP uses a GitHub Pages domain that the project actually owns, not a domain that someone else registered.
+
 #### `NodePool` (sketch)
 
 ```yaml

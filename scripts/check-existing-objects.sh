@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 클러스터에 이미 있는 NodePool·Machine 중 CRD 스키마의 검증 규칙(README "업그레이드" 참고)을
+# 클러스터에 이미 있는 NodePool·Machine 중 CRD 스키마의 검증 규칙(README "Machine 입력 검증" 참고)을
 # 어기는 것을 찾아 한 줄씩 적는다. 새 CRD 를 적용하기 전에 돌려, 어기는 객체를 먼저 고친다.
 # 읽기만 한다(kubectl get). 어기는 객체가 있으면 1, 없으면 0 으로 끝난다.
 # 아래 세 정규식은 api/v1alpha1 의 Pattern 마커와 같아야 하고, test/crdvalidation 이 같은지 본다.

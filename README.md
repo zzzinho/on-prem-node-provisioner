@@ -269,6 +269,8 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 
 ### 업그레이드
 
+0.9.0 이하에서 올린다면 아래 명령 대신 [API 그룹 이름](#090-이하에서-올릴-때-api-그룹-이름) 절차를 따릅니다.
+
 ```bash
 helm upgrade onp ./charts/onp -n onp-system \
   --set image.registry=<your-registry> \
@@ -282,35 +284,113 @@ Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초
 
 Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용하지 않습니다. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 Argo CD 가 CRD 를 prune 하지 않습니다(CRD 가 지워지면 Machine·NodePool 도 모두 지워집니다).
 
+#### 0.9.0 이하에서 올릴 때: API 그룹 이름
+
+API 그룹과 ONP 의 라벨·어노테이션 접두사가 `onp.io` 에서 `onp.zzzinho.github.io` 로 바뀌었습니다. `onp.io` 는 프로젝트가 소유한 도메인이 아닙니다. 새 버전은 옛 이름을 읽지 않고, 기존 Machine·NodePool 은 자동으로 넘어오지 않습니다. 이 업그레이드는 `helm upgrade` 로 하지 않습니다. `helm upgrade` 는 `crds/` 의 새 CRD 를 설치하지 않습니다.
+
+순서를 지키세요. 옛 컨트롤러와 새 컨트롤러는 leader election 의 Lease 이름이 달라 서로를 막지 않습니다. 옛 ONP 를 지운 뒤에 새 객체를 만듭니다. 두 CRD 가 함께 있는 동안에는 `machines` 가 어느 쪽인지 알 수 없으므로 `machines.onp.io` 처럼 그룹까지 적습니다. 아래 예의 네임스페이스와 release 이름은 `onp-system` 과 `onp` 입니다. `kubectl`, `jq`, 저장소의 새 버전이 필요합니다.
+
+**1. 백업하고 새 매니페스트를 만듭니다.**
+
+```bash
+kubectl get nodepools.onp.io -o yaml > onp-old-nodepools.yaml
+kubectl get machines.onp.io -o yaml > onp-old-machines.yaml
+
+for kind in nodepools machines; do
+  kubectl get "$kind.onp.io" -o json | jq '{apiVersion: "v1", kind: "List", items: [.items[]
+    | {apiVersion: "onp.zzzinho.github.io/v1alpha1", kind,
+       metadata: ({name: .metadata.name, labels: .metadata.labels} | with_entries(select(.value != null))),
+       spec}]}' \
+    | sed 's#"onp\.io/managed"#"onp.zzzinho.github.io/managed"#g' > "onp-new-$kind.json"
+done
+```
+
+status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 거기서 고칩니다. 설치 때 준 Helm 값에 `onp.io/` 키가 있으면 새 이름으로 바꿉니다.
+
+0.8.6 이하라면 새 CRD 가 거부하는 값이 있을 수 있습니다. 지금 `./scripts/check-existing-objects.sh` 로 찾아 `onp-new-*.json` 을 고칩니다. 읽기만 하는 스크립트이고, 새 CRD 를 설치하기 전에 돌립니다.
+
+**2. 옛 ONP 로 모든 노드를 켭니다.** 먼저 자동 scale-down 을 끕니다.
+
+```bash
+kubectl get nodepools.onp.io -o name \
+  | xargs -I{} kubectl patch {} --type=merge -p '{"spec":{"disruption":{"consolidateAfter":null}}}'
+kubectl annotate machines.onp.io --all onp.io/wake-now=true --overwrite
+kubectl get machines.onp.io -w   # 모두 Ready 가 될 때까지
+```
+
+켜 두고 옮기면 옛 컨트롤러가 자기 cordon 을 풀고, `nodeRetention: Delete` 풀의 Node 가 다시 등록됩니다. 꺼진 채 옮기면 새 ONP 는 옛 cordon 표시를 운영자의 cordon 으로 봐서 그 노드를 깨우지 않습니다. 지워진 Node 의 기록(`status.lastNode`)도 사라져, `kubernetes.io/os` 같은 kubelet 라벨을 고르는 파드로는 깨우지 않습니다.
+
+**3. 새 키를 함께 답니다.** 옛 키는 아직 지우지 않습니다. 새 ONP 는 새 키만 읽으므로, 빠뜨리면 항상 켜진 노드도 drain 할 수 있습니다.
+
+```bash
+kubectl label node -l onp.io/always-on=true onp.zzzinho.github.io/always-on=true
+kubectl label node -l onp.io/managed=true onp.zzzinho.github.io/managed=true
+
+kubectl get nodes -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/do-not-disrupt"] == "true") | .metadata.name' \
+  | while read -r node; do kubectl annotate node "$node" onp.zzzinho.github.io/do-not-disrupt=true; done
+
+kubectl get pods -A -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/do-not-disrupt"] == "true") | "\(.metadata.namespace) \(.metadata.name)"' \
+  | while read -r ns pod; do kubectl annotate pod -n "$ns" "$pod" onp.zzzinho.github.io/do-not-disrupt=true; done
+```
+
+Deployment 같은 파드 템플릿에도 새 어노테이션을 더합니다. 그러지 않으면 다시 만들어진 파드가 보호를 잃습니다.
+
+**4. 옛 ONP 를 지우고 새 버전을 설치합니다.**
+
+```bash
+helm uninstall onp -n onp-system --wait
+kubectl -n onp-system get pods   # 옛 ONP 파드가 없어야 합니다
+
+helm install onp ./charts/onp -n onp-system \
+  --set image.registry=<your-registry> \
+  --set image.repository=onp
+```
+
+설치 때 준 값을 다시 줍니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다. `namespace.create: true` 로 설치했다면 `helm uninstall` 이 네임스페이스와 그 안의 Secret 까지 지우므로 먼저 백업합니다.
+
+2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
+
+```bash
+kubectl get nodes -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/cordoned-by-onp"] != null) | .metadata.name' \
+  | while read -r node; do
+      kubectl annotate node "$node" onp.zzzinho.github.io/cordoned-by-onp=true onp.io/cordoned-by-onp-
+    done
+```
+
+`nodeRetention: Delete` 풀에서 켜지 못한 노드는 Node 가 없습니다. 필요하면 새 Machine 에 `onp.zzzinho.github.io/wake-now=true` 를 달아 한 번 깨웁니다.
+
+**5. 새 객체를 만듭니다.** NodePool 을 먼저 만듭니다. 풀의 template 은 Machine 이 `Ready` 가 될 때 Node 에 붙습니다.
+
+```bash
+kubectl apply --dry-run=server -f onp-new-nodepools.json -f onp-new-machines.json
+kubectl apply -f onp-new-nodepools.json
+kubectl apply -f onp-new-machines.json
+kubectl get machines.onp.zzzinho.github.io
+```
+
+Node 가 Ready 면 새 Machine 은 전원 명령 없이 `Ready` 가 됩니다. Ready 가 아니면 `Off` 로 시작합니다.
+
+**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다.
+
+```bash
+kubectl label node --all onp.io/always-on- onp.io/managed-
+kubectl annotate node --all onp.io/do-not-disrupt- onp.io/cordoned-by-onp-
+kubectl annotate pods -A --all onp.io/do-not-disrupt-
+kubectl delete crd machines.onp.io nodepools.onp.io
+kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
+```
+
+파드 템플릿의 옛 어노테이션도 지웁니다.
+
+**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 `Prune=false` 라 남습니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
+
 #### 0.9.0 이하에서 올릴 때: drain 이 내리는 파드
 
 - 자동 scale-down 은 파드를 evict 하지 않습니다. 0.9.0 까지는 빈 노드를 고른 뒤 cordon 이 자리 잡기 전에 붙은 파드를 evict 하고 노드를 껐습니다. 이제는 `ScaleDownAborted` Event 를 남기고 `Ready` 로 돌아갑니다.
 - `drain.force` 가 아니면 수동 drain 도 컨트롤러가 없는 파드를 evict 하지 않습니다. 그런 파드가 있는 노드는 꺼지지 않고 drain timeout 뒤 `Ready` 로 돌아갑니다. 전처럼 끄려면 그 파드를 먼저 지우거나 `drain.force: true` 로 둡니다.
-- 올리는 순간 `Draining` 이던 Machine 은 누가 시작한 drain 인지 기록이 없습니다. 노드에 파드가 있으면 evict 하지 않고 `Ready` 로 돌아가니, 수동 drain 이었다면 `onp.zzzinho.github.io/drain-now=true` 를 다시 답니다.
-- 0.9.0 은 자동 scale-down 에도 `onp.zzzinho.github.io/drain-now=true` 를 썼습니다. 새 버전은 아직 `Ready` 인 Machine 에 남은 이 값을 운영자의 요청으로 읽습니다. 0.9.0 은 보통 곧바로 처리하지만, 컨트롤러가 멈춰 있었다면 `kubectl get machines -o yaml` 에서 찾아 올리기 전에 지웁니다.
-
-#### 0.8.6 이하에서 올릴 때: 입력 검증
-
-0.9.0 부터 CRD 스키마가 위 설정 표와 "Machine 입력 검증" 표의 값을 `kubectl apply` 때 거부합니다. 이미 저장된 객체는 새 CRD 를 적용해도 바뀌거나 지워지지 않습니다. 다만 규칙을 어기는 객체를 갱신할 때 API 서버가 어떻게 검증하는지는 Kubernetes 버전에 따라 다릅니다(컨트롤러는 Machine 의 어노테이션과 두 리소스의 status 를 갱신합니다).
-
-- **1.30 이상**: 갱신하면서 값이 그대로인 부분의 검증 오류는 경고로 낮춥니다(CRD validation ratcheting). status 갱신, 어노테이션만 바꾸는 갱신, 어긴 필드가 아닌 다른 필드를 고치는 갱신은 통과합니다. 다만 CEL 규칙(`minNodes`/`maxNodes`, `power.wol`, `capacity`, `template.taints`)은 규칙이 붙은 부분(차례로 `spec`, `spec.power`, `spec.capacity`, 그 taint 항목)이 바뀌면 다시 검사하므로, 그 부분을 고치면서 여전히 어기면 거부됩니다.
-- **1.29 이하**: ratcheting 이 기본으로 꺼져 있습니다(1.28·1.29 에서는 alpha). 규칙을 어기는 객체는 어노테이션 갱신 같은 본문 갱신이 거부되고, status 갱신도 CEL 규칙(위 네 가지)을 어기면 거부됩니다. 컨트롤러의 갱신이 거부되면 상태 머신이 멈추므로, 새 CRD 를 적용하기 전에 아래로 찾아 고치세요.
-
-```bash
-./scripts/check-existing-objects.sh   # kubectl 과 jq 가 필요하고, 읽기만 합니다
-```
-
-규칙을 어기는 NodePool·Machine 을 한 줄씩 보여 주고, 있으면 1 로 끝납니다. 스크립트와 CRD 의 판정이 같은지 CI 가 검사합니다. 참고로 `5 minutes` 처럼 Go 가 읽지 못하는 duration 이 저장된 NodePool 은 이 검증과 무관하게 컨트롤러가 NodePool 목록 전체를 읽지 못하게 만들므로, 이미 있다면 먼저 고쳐야 합니다.
-
-#### 0.8.6 이하에서 올릴 때: `Failed` 인 Machine
-
-이미 `Failed` 인 Machine 도 새 규칙을 따릅니다. drain timeout 으로 멈춘 Machine 은 `Ready` 로 돌아가고, 깨우기에 실패했지만 지금 Node 가 Ready 인 Machine 도 `Ready` 가 됩니다.
-
-`Failed` 인 Machine 에 `onp.zzzinho.github.io/wake-now` 가 남아 있으면 올린 직후 그 Machine 을 깨웁니다. 원하지 않으면 올리기 전에 찾아서 어노테이션을 지웁니다(`kubectl annotate machine <이름> onp.zzzinho.github.io/wake-now-`).
-
-```bash
-kubectl get machines -o json | jq -r '.items[] | select(.status.state == "Failed" and .metadata.annotations["onp.zzzinho.github.io/wake-now"] == "true") | .metadata.name'
-```
 
 ## 관측성
 
