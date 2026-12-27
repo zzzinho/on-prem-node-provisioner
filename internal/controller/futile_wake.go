@@ -69,13 +69,13 @@ func (w *podWake) await(machine string) {
 // observe takes in what an awaited Machine looks like now, and whether its node is open
 // to the pod. It reports whether the wake was futile: the node was open for readySettle
 // and the pod is still pending. A node powered off between two looks was open until its
-// drain began; a failed boot or a lost node has no such drain. A node that other
+// drain began; a lost node has at most the drain of an earlier wake. A node that other
 // workload used first may be drained sooner than that on every wake, so the time it was
 // open adds up over wakes.
 func (w *podWake) observe(m *v1alpha1.Machine, open bool, now time.Time) bool {
 	seen := w.awaited[m.Name]
 	if m.Status.State != v1alpha1.MachineStateReady {
-		if drain := m.Status.DrainStartTime; drain != nil && !seen.since.IsZero() {
+		if drain := m.Status.DrainStartTime; drain != nil && !seen.since.IsZero() && drain.After(seen.since) {
 			seen.before += drain.Sub(seen.since)
 		}
 		seen.since = time.Time{}

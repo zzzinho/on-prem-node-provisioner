@@ -501,6 +501,27 @@ func TestFutileWake(t *testing.T) {
 			},
 		},
 		{
+			name:   "the node was lost long after its last drain: the wakes after that are judged as ever",
+			others: []client.Object{b()},
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(time.Minute)
+				s.isDrained("a")
+				s.pass(time.Minute)
+				s.clock.Step(time.Hour)
+				s.comesUp("a")
+				s.pass(time.Minute)
+				s.isLost("a")
+				s.pass(time.Minute)
+				s.comesUp("a")
+				s.pass(110 * time.Second)
+				s.clock.Step(20 * time.Second)
+				s.isDrained("a")
+				s.pass(time.Minute)
+			},
+			want: []string{"b"},
+		},
+		{
 			name: "the pod was recreated under its name: it is a new pod and wakes the node",
 			story: func(s *wakeStory) {
 				s.comesUp("a")
