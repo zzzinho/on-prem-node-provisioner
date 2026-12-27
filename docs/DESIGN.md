@@ -360,7 +360,7 @@ Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점
 - **배치 스케줄링 + bin-packing**: 여러 pending 파드를 한꺼번에 보고 최소 노드 집합을 깨움.
 - **`WhenUnderutilized` consolidation**: 덜 차 있는 노드의 워크로드를 재배치하고 끔.
 - **IPMI provider**: full bidirectional 제어 (PowerOn / PowerOff / PowerStatus 전부).
-- **부트 실패 retry / backoff 정책**: 현재 Failed 단방향에서 재시도 가능 상태로.
+- **부트 실패 자동 재시도**: 실패가 잦다는 근거가 생기면. 지금은 운영자가 `wake-now` 로 다시 깨운다(3.3 "`Failed` 에서 나가는 길").
 - **CRD 검증**: capacity 음수, 잘못된 기간·provider config 등 거절. 스키마와 CEL 로 하고 webhook 은 두지 않는다.
 - **Dry-run 모드**: "이 결정을 내릴 뻔했다" 로그만, 실제 wake/shutdown 안 함.
 
