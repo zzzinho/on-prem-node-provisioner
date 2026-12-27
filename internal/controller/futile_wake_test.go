@@ -737,7 +737,7 @@ func TestNoFittingMachineEvent(t *testing.T) {
 				scaleMachine("leaving", gpu, "8", "8Gi", stShuttingDown),
 				scaleMachine("new", gpu, "8", "8Gi", ""),
 			},
-			want: []string{head + "leaving: it is being powered off; new: ONP has not taken it over yet, see its Events"},
+			want: []string{head + "leaving: it is being powered off; new: ONP has not taken it over yet, see its Events and the controller log"},
 		},
 		{
 			name: "a claim that does not exist is the reason",

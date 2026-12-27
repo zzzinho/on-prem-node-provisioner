@@ -338,7 +338,7 @@ func whyNotWakeable(m *v1alpha1.Machine, fit scheduler.Result, pools int) string
 	case m.Status.State == v1alpha1.MachineStateFailed:
 		return "it is Failed"
 	case m.Status.State == "":
-		return "ONP has not taken it over yet, see its Events"
+		return "ONP has not taken it over yet, see its Events and the controller log"
 	case m.Status.State == v1alpha1.MachineStateShuttingDown:
 		return "it is being powered off"
 	case m.Status.State != v1alpha1.MachineStateOff:

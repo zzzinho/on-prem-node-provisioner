@@ -346,6 +346,7 @@ helm upgrade onp oci://ghcr.io/zzzinho/charts/onp --version <version> -n onp-sys
 
 - Pass the same values that you used for the installation (`--set` or `-f <values file>`) again. Do not use `--reuse-values`. It also passes the defaults of the old chart, so rendering fails if the new chart removed a key.
 - If a controller runs with `controller.leaderElect: false`, scale it down before `helm upgrade` with `kubectl -n onp-system scale deploy/onp-controller --replicas=0`. That controller does not look at the Lease, so it could power nodes on and off at the same time as the new one. If Helm 4 fails with a conflict on `.spec.replicas`, add `--force-conflicts`.
+- When you upgrade from 0.10.0, the metric `onp_nodes_total` becomes `onp_machines`. The labels and values stay the same. Change the name in your dashboards and alerts.
 - If you deploy with Argo CD, it syncs `crds/` too, so you do not apply the CRDs separately. The CRDs carry `argocd.argoproj.io/sync-options: Prune=false`, so Argo CD does not prune them even if you switch to a revision without the CRD files. (Deleting the CRDs would delete every Machine and NodePool.)
 
 ### Uninstalling
@@ -364,7 +365,7 @@ kubectl get nodes                               # all Ready, no SchedulingDisabl
 
 If a node that never comes up is still cordoned, run `kubectl uncordon <node>` after step 2.
 
-**2. Remove ONP.** `helm uninstall` keeps the CRDs, the Machines, and the NodePools. If you plan to install ONP again, stop here.
+**2. Remove ONP.** `helm uninstall` keeps the CRDs, the Machines, and the NodePools. If you plan to install ONP again, stop here. When you install it again, apply the CRDs of the new version first, as in [Upgrading](#upgrading). Helm skips CRDs that already exist.
 
 ```bash
 helm uninstall onp -n onp-system --wait
@@ -387,7 +388,7 @@ The controller exposes Prometheus metrics at `:8080/metrics`.
 
 | Metric | Type | Description |
 |---|---|---|
-| `onp_nodes_total{pool,state}` | gauge | Number of Machines by pool and state |
+| `onp_machines{pool,state}` | gauge | Number of Machines by pool and state |
 | `onp_scale_up_latency_seconds` | histogram | Time from power-on to Node Ready |
 | `onp_power_on_total{provider,result}` | counter | Number of power-on commands (`result`: `success`, `error`) |
 | `onp_drain_failure_total{reason}` | counter | Number of failed drains and power-offs (`reason`: `drain_timeout`, `shutdown_timeout`) |
@@ -412,6 +413,7 @@ Some Events report a condition that the controller finds again on every check (`
     - `ScaleUpBlocked`: a Machine fits, but its pool is at `maxNodes`.
     - `ScaleUpFutile`: the woken node was free but the Pod did not land on it, and there is no other Machine to wake or to wait for. For a Machine that was woken in vain, the Event gives the time until which ONP does not wake it again. For the other Machines, it gives the reason why they cannot be woken. It names up to five Machines in all, the ones woken in vain first. Find the cause in the Pod's `FailedScheduling` Event (an unbound PVC, topology spread, or inter-Pod affinity, for example) and fix it. To wake a node before that time, recreate the Pod or set `onp.zzzinho.github.io/wake-now` on a Machine.
   - If the Pod has no Event from ONP, look at `kubectl get nodepools,machines --show-labels`. ONP sends no Event on the Pod in these cases:
+    - The `PodScheduled` condition of the Pod is not `False` with reason `Unschedulable`. The scheduler has not tried the Pod yet, or the Pod still has a scheduling gate. ONP does not look at such Pods.
     - There is no NodePool or no Machine, or no pool's `machineSelector` matches the labels of a Machine. If the selector itself is invalid, the NodePool has an `InvalidSelector` Event.
     - The pool that has a fitting Machine waits for `cooldown.scaleUp`. ONP does not wake a Machine of that pool until the cooldown has passed since the time in `kubectl get nodepool <name> -o jsonpath='{.status.lastScaleUpTime} {.spec.cooldown.scaleUp}'`.
     - A fitting Machine is already on its way up for another Pod, or became `Ready` less than 2 minutes ago.

@@ -346,6 +346,7 @@ helm upgrade onp oci://ghcr.io/zzzinho/charts/onp --version <version> -n onp-sys
 
 - 설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 줍니다. `--reuse-values` 는 쓰지 않습니다. 옛 차트의 기본값까지 넘겨, 새 차트에서 없어진 키가 있으면 렌더가 실패합니다.
 - `controller.leaderElect: false` 로 돌던 컨트롤러가 있으면 `helm upgrade` 전에 `kubectl -n onp-system scale deploy/onp-controller --replicas=0` 으로 줄입니다. 그 컨트롤러는 Lease 를 보지 않아 새 컨트롤러와 동시에 노드를 켜고 끌 수 있습니다. Helm 4 가 `.spec.replicas` 충돌로 실패하면 `--force-conflicts` 를 더합니다.
+- 0.10.0 에서 올리면 메트릭 `onp_nodes_total` 의 이름이 `onp_machines` 로 바뀝니다. 라벨과 값은 같습니다. 대시보드와 알림의 이름을 바꿉니다.
 - Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용하지 않습니다. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 Argo CD 가 CRD 를 prune 하지 않습니다(CRD 가 지워지면 Machine·NodePool 도 모두 지워집니다).
 
 ### 제거
@@ -364,7 +365,7 @@ kubectl get nodes                               # 모두 Ready 이고 Scheduling
 
 끝내 켜지지 않는 노드에 cordon 이 남았으면 2 뒤에 `kubectl uncordon <node>` 로 풉니다.
 
-**2. ONP 를 지웁니다.** `helm uninstall` 은 CRD 와 Machine·NodePool 을 남깁니다. 다시 설치할 생각이면 여기서 멈춥니다.
+**2. ONP 를 지웁니다.** `helm uninstall` 은 CRD 와 Machine·NodePool 을 남깁니다. 다시 설치할 생각이면 여기서 멈춥니다. 다시 설치할 때는 [업그레이드](#업그레이드)처럼 새 버전의 CRD 를 먼저 적용합니다. Helm 은 이미 있는 CRD 를 건너뜁니다.
 
 ```bash
 helm uninstall onp -n onp-system --wait
@@ -387,7 +388,7 @@ kubectl delete namespace onp-system   # 다른 것을 함께 두지 않았을 �
 
 | 메트릭 | 종류 | 설명 |
 |---|---|---|
-| `onp_nodes_total{pool,state}` | gauge | 풀·상태별 Machine 수 |
+| `onp_machines{pool,state}` | gauge | 풀·상태별 Machine 수 |
 | `onp_scale_up_latency_seconds` | histogram | power-on 부터 Node Ready 까지 걸린 시간 |
 | `onp_power_on_total{provider,result}` | counter | power-on 명령 수 (`result`: `success`, `error`) |
 | `onp_drain_failure_total{reason}` | counter | 실패한 drain·power-off 수 (`reason`: `drain_timeout`, `shutdown_timeout`) |
@@ -412,6 +413,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
     - `ScaleUpBlocked`: 맞는 Machine 이 있지만 풀이 `maxNodes` 에 닿았습니다.
     - `ScaleUpFutile`: 켠 노드가 비어 있었는데도 파드가 올라가지 않았고, 깨우거나 기다릴 다른 Machine 이 없습니다. 헛되이 켠 Machine 은 다시 깨우지 않을 시각을, 나머지 Machine 은 깨울 수 없는 이유를 적습니다. 헛되이 켠 Machine 부터 합쳐서 다섯 대까지입니다. 파드의 `FailedScheduling` Event 에서 원인(바인딩되지 않은 PVC, topology spread, 파드 간 affinity 등)을 찾아 고칩니다. 그 시각 전에 다시 깨우려면 파드를 다시 만들거나 Machine 에 `onp.zzzinho.github.io/wake-now` 를 답니다.
   - 파드에 ONP 의 Event 가 없으면 `kubectl get nodepools,machines --show-labels` 를 봅니다. 다음 경우에는 파드에 Event 를 남기지 않습니다.
+    - 파드의 `PodScheduled` condition 이 `False`, reason `Unschedulable` 이 아닙니다. 스케줄러가 아직 시도하지 않았거나 scheduling gate 가 남은 파드입니다. ONP 는 이런 파드를 보지 않습니다.
     - NodePool 이나 Machine 이 없거나, 어느 풀의 `machineSelector` 도 Machine 의 라벨과 맞지 않습니다. selector 자체가 잘못됐으면 NodePool 에 `InvalidSelector` Event 가 있습니다.
     - 맞는 Machine 이 있는 풀이 `cooldown.scaleUp` 을 기다립니다. `kubectl get nodepool <이름> -o jsonpath='{.status.lastScaleUpTime} {.spec.cooldown.scaleUp}'` 의 시각에 cooldown 을 더한 때까지 그 풀의 Machine 을 깨우지 않습니다.
     - 맞는 Machine 이 다른 파드 때문에 이미 켜지는 중이거나 `Ready` 가 된 지 2분이 안 됐습니다.
