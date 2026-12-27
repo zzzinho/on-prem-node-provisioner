@@ -3,14 +3,20 @@
 # project's GitHub Container Registry (ghcr.io/zzzinho). If you build the
 # images yourself and push to your own registry, override both fields, e.g.
 #   --set image.registry=<your-registry> --set image.repository=<your-prefix>
-# (or a local -f values file), and add imagePullSecrets to the pod specs if
-# that registry requires authenticated pulls.
+# (or a local -f values file), and set imagePullSecrets if that registry
+# requires authenticated pulls.
 image:
   registry: ghcr.io
   repository: zzzinho
   # tag empty -> falls back to .Chart.AppVersion (see _helpers.tpl onp.image).
   tag: ""
   pullPolicy: IfNotPresent
+
+# Secrets for pulling the three images from a private registry, set on every
+# ONP pod. Create them in the release namespace first.
+#   imagePullSecrets:
+#     - name: regcred
+imagePullSecrets: []
 
 controller:
   name: onp-controller
@@ -31,9 +37,11 @@ controller:
   # the Machine falls back to Off so scale-up can wake it again.
   nodeLossGracePeriod: 1m
   logLevel: info
-  # Single-replica by default. For HA set replicas > 1 AND leaderElect: true; the
-  # lease RBAC (Role/RoleBinding) is rendered only when leaderElect is true.
-  leaderElect: false
+  # Keep this on even with one replica. When a node stops answering, Kubernetes
+  # starts the controller on another node while the old one may still be running;
+  # the Lease keeps only one of them active. replicas > 1 requires it. The Lease
+  # RBAC (Role/RoleBinding) is rendered only when leaderElect is true.
+  leaderElect: true
   resources:
     requests:
       cpu: 50m
@@ -44,9 +52,9 @@ controller:
 
 wolAgent:
   name: onp-wol-agent
-  # Address the agent binds inside its (host) network namespace.
-  listenAddr: ":9119"
-  # Port the Service exposes and the controller dials.
+  # The one port of the wol-agent: it listens on it (on the host network, so the
+  # port must be free on the always-on nodes), and the Service and the
+  # controller use the same number.
   port: 9119
   logLevel: info
   # Shared bearer-token auth on /wake. The agent runs hostNetwork, so
@@ -95,22 +103,18 @@ shutdownAgent:
 placement:
   nodeSelector:
     onp.zzzinho.github.io/always-on: "true"
+  # Only the control-plane taints. A bare `operator: Exists` would also tolerate
+  # not-ready and unreachable, and the controller would stay on a dead node
+  # instead of being evicted and started elsewhere. Add your own taints here.
   tolerations:
-    - operator: Exists
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+    - key: node-role.kubernetes.io/master
+      operator: Exists
 
-# The release namespace must permit the privileged shutdown-agent DaemonSet. On a
-# cluster that enforces Pod Security Admission, the namespace needs the
-# `pod-security.kubernetes.io/enforce: privileged` label.
-#
-# If you install with `helm install --create-namespace`, Helm does not label the
-# namespace; set `kubectl label ns <ns> pod-security.kubernetes.io/enforce=privileged`
-# yourself, or let the chart own the namespace by setting create: true here and
-# installing WITHOUT --create-namespace.
-namespace:
-  # When true, the chart creates the release namespace and stamps the PSA label
-  # below on it. Leave false (the default) when you manage the namespace yourself
-  # or use --create-namespace.
-  create: false
-  # Pod Security Standard enforced on the namespace when create is true. Must be
-  # privileged for the shutdown-agent to schedule.
-  podSecurityEnforce: privileged
+# The release namespace must permit the privileged shutdown-agent DaemonSet. The
+# chart does not create or label it: Helm stores the release in the namespace
+# before it applies any template, so the namespace has to exist already. Create it
+# yourself (or use `helm install --create-namespace`), and on a cluster that
+# enforces Pod Security Admission label it:
+#   kubectl label ns <ns> pod-security.kubernetes.io/enforce=privileged

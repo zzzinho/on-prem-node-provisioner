@@ -18,6 +18,10 @@ spec:
         app.kubernetes.io/component: shutdown-agent
     spec:
       serviceAccountName: {{ include "onp.fullname" . }}-shutdown-agent
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # Powering the host off means entering PID 1's namespaces with nsenter and
       # running the host's `systemctl poweroff`, which needs the host PID
       # namespace and a privileged container.

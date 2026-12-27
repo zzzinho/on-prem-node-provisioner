@@ -35,6 +35,22 @@ spec:
         app.kubernetes.io/component: controller
     spec:
       serviceAccountName: {{ include "onp.fullname" . }}-controller
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Prefer one replica per node, so one dead node does not take the standby
+      # with it. Preferred, not required: a single always-on node still runs all.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "onp.selectorLabels" . | nindent 18 }}
+                  app.kubernetes.io/component: controller
       {{- with .Values.placement.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

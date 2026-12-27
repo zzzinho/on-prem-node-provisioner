@@ -1,8 +1,8 @@
 {{- if .Values.controller.leaderElect }}
 # Leader election needs a Lease in the release namespace. It is a namespaced Role
 # (not part of the controller's ClusterRole) and is rendered only when leaderElect
-# is enabled, so the default single-replica install grants nothing extra. The
-# controller-runtime manager creates/renews one Lease named onp-controller.onp.zzzinho.github.io.
+# is enabled. The controller-runtime manager creates/renews one Lease named
+# onp-controller.onp.zzzinho.github.io.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

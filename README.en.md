@@ -141,7 +141,7 @@ helm install onp ./charts/onp -n onp-system \
   --set image.repository=onp
 ```
 
-The chart pulls images from `<image.registry>/<image.repository>/<component>:<tag>`. Set both values so that they form the same path as `REGISTRY` in step 1. The default (`ghcr.io/zzzinho`) has no published images. If your registry requires authenticated pulls, you must add an imagePullSecret to the Pods yourself.
+The chart pulls images from `<image.registry>/<image.repository>/<component>:<tag>`. Set both values so that they form the same path as `REGISTRY` in step 1. The default (`ghcr.io/zzzinho`) has no published images. If your registry requires authenticated pulls, create a Secret in the installation namespace and pass `--set "imagePullSecrets[0].name=<secret>"`.
 
 After the installation, check that the controller and the wol-agent are Running. The shutdown-agent runs only while a node with `onp.zzzinho.github.io/managed=true` is on.
 
@@ -254,16 +254,18 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | Key | Default | Description |
 |---|---|---|
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | Image path. An empty tag means the chart's `appVersion`. |
+| `imagePullSecrets` | `[]` | Pull Secrets for a private registry (`- name: <secret>`). The chart sets them on every ONP Pod. |
 | `controller.bootTimeout` | `10m` | If a woken node is not Ready within this time, its Machine moves to `Failed`. Until then, ONP keeps resending the wake. The node may still come up late, so the Machine keeps its `maxNodes` slot for another `bootTimeout` after `Failed`, then releases it. |
 | `controller.powerOnRetryTimeout` | `30m` | If the power-on request itself keeps failing for this long (the wol-agent is down or the token does not match, for example), the Machine moves to `Failed`. Until then, ONP retries every 15 seconds. The last request may have reached the node, so the Machine keeps its `maxNodes` slot for `bootTimeout` after `Failed`, then releases it. The controller does not start if this value is 0 or less. |
 | `controller.shutdownTimeout` | `5m` | If a node that ONP told to power off does not become NotReady within this time, its Machine moves to `Failed`. While the Node is Ready, ONP does not try to power it off again and waits for a person to act. If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`, and wakes it again if there is a pending Pod. |
 | `controller.nodeLossGracePeriod` | `1m` | If the Node of a Ready node stays NotReady for this long, ONP treats the Machine as `Off` so that it can be woken again. The same applies to a node that becomes NotReady after its Machine moved to `Failed` with `ShutdownTimeout` or `TemplateRejected`. |
-| `controller.replicas` / `controller.leaderElect` | `1` / `false` | To run more than one replica, also set `leaderElect: true`. |
+| `controller.replicas` / `controller.leaderElect` | `1` / `true` | Keep it on even with one replica. When a node stops answering, Kubernetes starts a new controller on another node, but the old one may still be running. The Lease keeps only one of them active. More than one replica requires it. |
+| `wolAgent.port` | `9119` | Must be 1024 or higher. Port of the wol-agent. The agent listens on it on the host network, and the Service and the controller use the same number. |
 | `wolAgent.auth.enabled` | `true` | Bearer token authentication between the controller and the wol-agent. The chart creates the token Secret and keeps it across upgrades. |
 | `wolAgent.auth.existingSecret` | `""` | Use this for a Secret that you created yourself (key `token`). Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set this value there. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | Nodes that run the shutdown-agent. |
 | `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | Nodes that run the controller and the wol-agent. |
-| `namespace.create` | `false` | If `true`, the chart creates the namespace and adds the PSA label (`namespace.podSecurityEnforce`, default `privileged`). In this case, install without `--create-namespace`. |
+| `placement.tolerations` | the two control plane taints | Tolerations of the controller and the wol-agent. Add any other taint of your always-on nodes here. With `operator: Exists` and no `key`, the controller does not move away from a dead node. |
 
 All values are in [`charts/onp/values.yaml`](charts/onp/values.yaml).
 
@@ -278,7 +280,7 @@ helm upgrade onp ./charts/onp -n onp-system \
 kubectl apply -f charts/onp/crds/
 ```
 
-Pass the same values that you used for the installation (`--set` or `-f <values file>`) again.
+Pass the same values that you used for the installation (`--set` or `-f <values file>`) again. Do not use `--reuse-values`. It also passes the defaults of the old chart, so rendering fails if the new chart removed a key.
 
 Helm does not update the CRDs in `crds/` during `helm upgrade`. It installs them only on the first install. If the new version changes a CRD, apply it yourself after the upgrade. Otherwise, the controller may log `unknown field`, and part of the state machine may not work.
 
@@ -306,7 +308,7 @@ for kind in nodepools machines; do
 done
 ```
 
-Status and annotations do not move. ONP does not read labels and taints that you chose, such as `onp.io/pool`, so keep them. If you keep the manifests in Git, only prepare new files with `apiVersion` and `onp.io/managed` changed, and roll them out in step 5. Before the new CRDs are installed, applying them fails. If `onp-values.yaml` has `onp.io/` keys, change them to the new name.
+Status and annotations do not move. ONP does not read labels and taints that you chose, such as `onp.io/pool`, so keep them. If you keep the manifests in Git, only prepare new files with `apiVersion` and `onp.io/managed` changed, and roll them out in step 5. Before the new CRDs are installed, applying them fails. If `onp-values.yaml` has `onp.io/` keys, change them to the new name, and apply the list "Helm values that changed" in step 4. If you deploy with Argo CD, make the same changes to the Helm values of the Application. If you keep an old key, Helm merges it with the new default, and the ONP Pods have no node to run on when you remove the old labels in step 6.
 
 With 0.8.6 or earlier, you may have values that the new CRDs reject. Find them now with `./scripts/check-existing-objects.sh` and fix `onp-new-*.json`. The script only reads. Run it before you install the new CRDs.
 
@@ -340,6 +342,8 @@ kubectl get pods -A -o json \
 
 Add the new annotation to Pod templates, such as those of Deployments, too. Otherwise a recreated Pod loses the protection.
 
+If the kubelet's `--node-labels` sets `onp.io/managed` or `onp.io/always-on`, add the new label there too. Otherwise a Node that ONP deletes at power-off registers again without the new label, no shutdown-agent runs on it, and the next power-off fails.
+
 **4. Remove the old ONP and install the new version.** Prepare the images of the new version first. If you build them yourself, use a tag that the old images do not have. If you reuse a tag, a node that already has the image runs the old binary, which cannot read the new objects.
 
 ```bash
@@ -348,10 +352,18 @@ make docker-push REGISTRY=<your-registry>/onp TAG=<new-tag>
 helm uninstall onp -n onp-system --wait
 kubectl -n onp-system get pods   # no old ONP Pods
 
-helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
+helm install onp ./charts/onp -n onp-system --create-namespace -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
-`onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
+`onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects.
+
+Helm values that changed in this version:
+
+- `wolAgent.listenAddr` is gone. If you set it, remove it and use only `wolAgent.port`.
+- `namespace.create` and `namespace.podSecurityEnforce` are gone. Create the namespace with `--create-namespace` or `kubectl create namespace`, and add the PSA label yourself. If you used `namespace.create: true`, `helm uninstall` or an Argo CD prune also deletes the namespace and the Secrets in it. Back them up first. In Argo CD, turn off automatic sync before you change the revision, and add the annotation `argocd.argoproj.io/sync-options: Prune=false` to that Namespace. Without the annotation, Argo CD deletes the namespace when you turn prune on later.
+- The default of `controller.leaderElect` changed to `true`. If you set it to `false`, delete that line.
+- The default of `placement.tolerations` changed from `operator: Exists` to the two control plane taints. If your always-on nodes have taints of your own, add them to this value.
+- The chart now rejects unknown keys and wrong types (`values.schema.json`). Remove the keys that are gone, and any typos, from your old values files.
 
 If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
 
@@ -376,7 +388,7 @@ kubectl get machines.onp.zzzinho.github.io
 
 If the Node is Ready, the new Machine becomes `Ready` without a power command. Otherwise it starts as `Off`.
 
-**6. Check the result, then remove the old things.** Deleting the old CRDs also deletes every old Machine and NodePool. If the `nodeSelector` or affinity of a workload, or the kubelet's `--node-labels`, uses `onp.io/managed` or `onp.io/always-on`, change it to the new name first. Otherwise those Pods stay Pending, or a Node that registers again does not have the new label.
+**6. Check the result, then remove the old things.** Deleting the old CRDs also deletes every old Machine and NodePool. If the `nodeSelector` or affinity of a workload uses `onp.io/managed` or `onp.io/always-on`, change it to the new name first. Otherwise those Pods stay Pending. Remove the old labels from the kubelet's `--node-labels` too.
 
 ```bash
 kubectl label node --all onp.io/always-on- onp.io/managed-
@@ -388,7 +400,7 @@ kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
 
 Remove the old annotation from Pod templates too.
 
-**If you deploy with Argo CD**, sync the new revision with the new image tag instead of the `helm` commands in step 4. If your NodePools are in Git, make the change of step 2 on the old objects in Git. Leave the new Machines and NodePools out of this sync, and add them in step 5 after all old ONP Pods are gone. The old CRDs have `Prune=false`, so they stay. If another Application manages the old objects, it may prune them, so take the backup of step 1 first.
+**If you deploy with Argo CD**, sync the new revision with the new image tag instead of the `helm` commands in step 4. If your NodePools are in Git, make the change of step 2 on the old objects in Git. Leave the new Machines and NodePools out of this sync, and add them in step 5 after all old ONP Pods are gone. The old CRDs have `Prune=false` from 0.8.2 on, so they stay. In earlier versions a prune can delete the old CRDs and objects, so sync with prune off. If another Application manages the old objects, it may prune them, so take the backup of step 1 first.
 
 #### Upgrading from 0.9.0 or earlier: Pods that a drain evicts
 

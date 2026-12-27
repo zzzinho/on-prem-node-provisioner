@@ -141,7 +141,7 @@ helm install onp ./charts/onp -n onp-system \
   --set image.repository=onp
 ```
 
-차트는 이미지를 `<image.registry>/<image.repository>/<component>:<tag>` 에서 받습니다. 1단계의 `REGISTRY` 와 같은 경로가 되도록 두 값을 함께 지정하세요. 기본값(`ghcr.io/zzzinho`)에는 게시된 이미지가 없습니다. 레지스트리가 인증된 pull 을 요구한다면 파드에 imagePullSecret 을 따로 붙여야 합니다.
+차트는 이미지를 `<image.registry>/<image.repository>/<component>:<tag>` 에서 받습니다. 1단계의 `REGISTRY` 와 같은 경로가 되도록 두 값을 함께 지정하세요. 기본값(`ghcr.io/zzzinho`)에는 게시된 이미지가 없습니다. 레지스트리가 인증된 pull 을 요구한다면 설치 네임스페이스에 Secret 을 만들고 `--set "imagePullSecrets[0].name=<secret>"` 으로 지정합니다.
 
 설치가 끝나면 컨트롤러와 wol-agent 가 Running 인지 확인합니다. shutdown-agent 는 `onp.zzzinho.github.io/managed=true` 노드가 켜져 있을 때만 뜹니다.
 
@@ -254,16 +254,18 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | 키 | 기본값 | 설명 |
 |---|---|---|
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | 이미지 경로. tag 가 비면 차트의 `appVersion`. |
+| `imagePullSecrets` | `[]` | 비공개 레지스트리의 pull Secret(`- name: <secret>`). ONP 의 모든 파드에 붙습니다. |
 | `controller.bootTimeout` | `10m` | 깨운 노드가 이 안에 Ready 가 안 되면 `Failed`. 그 사이 wake 를 다시 보냅니다. 노드가 늦게라도 올라올 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. |
 | `controller.powerOnRetryTimeout` | `30m` | 전원 켜기 요청 자체가 이만큼 계속 실패하면(wol-agent 다운, 토큰 불일치 등) `Failed` 로 옮깁니다. 그 전까지는 15초마다 다시 시도합니다. 마지막 요청이 실제로 닿았을 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. 0 이하이면 컨트롤러가 시작하지 않습니다. |
 | `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. Node 가 Ready 인 동안은 다시 끄지 않고 사람을 기다립니다. 이 실패 뒤에 Node 가 NotReady 로 바뀌면 `Off` 로 옮기고, pending 파드가 있으면 다시 켭니다. |
 | `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. `ShutdownTimeout`·`TemplateRejected` 로 `Failed` 가 된 뒤에 NotReady 로 바뀐 노드도 같습니다. |
-| `controller.replicas` / `controller.leaderElect` | `1` / `false` | 여러 replica 를 쓰려면 `leaderElect: true` 도 켜야 합니다. |
+| `controller.replicas` / `controller.leaderElect` | `1` / `true` | replica 가 하나여도 켜 둡니다. 노드가 응답하지 않으면 Kubernetes 가 다른 노드에 컨트롤러를 새로 띄우는데, 옛 컨트롤러가 아직 돌고 있을 수 있습니다. Lease 가 둘 중 하나만 동작하게 합니다. 여러 replica 에는 반드시 필요합니다. |
+| `wolAgent.port` | `9119` | wol-agent 의 포트. 1024 이상이어야 합니다. agent 가 호스트 네트워크에서 이 포트를 열고, Service 와 컨트롤러도 같은 번호를 씁니다. |
 | `wolAgent.auth.enabled` | `true` | 컨트롤러와 wol-agent 사이 bearer token 인증. 차트가 토큰 Secret 을 만들고 업그레이드 때도 유지합니다. |
 | `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값을 지정하세요. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | shutdown-agent 배치 대상. |
 | `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | 컨트롤러와 wol-agent 배치 대상. |
-| `namespace.create` | `false` | `true` 면 차트가 네임스페이스를 만들고 PSA 라벨(`namespace.podSecurityEnforce`, 기본 `privileged`)을 붙입니다. 이때는 `--create-namespace` 없이 설치합니다. |
+| `placement.tolerations` | 컨트롤 플레인 taint 2개 | 컨트롤러와 wol-agent 의 toleration. 항상 켜진 노드에 다른 taint 가 있으면 여기에 더합니다. `key` 없는 `operator: Exists` 를 넣으면 노드가 죽어도 컨트롤러가 옮겨 가지 않습니다. |
 
 전체 값은 [`charts/onp/values.yaml`](charts/onp/values.yaml) 에 있습니다.
 
@@ -278,7 +280,7 @@ helm upgrade onp ./charts/onp -n onp-system \
 kubectl apply -f charts/onp/crds/
 ```
 
-설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 줍니다.
+설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 줍니다. `--reuse-values` 는 쓰지 않습니다. 옛 차트의 기본값까지 넘겨, 새 차트에서 없어진 키가 있으면 렌더가 실패합니다.
 
 Helm 은 `helm upgrade` 때 `crds/` 의 CRD 를 갱신하지 않습니다(최초 install 때만 설치). 새 버전이 CRD 를 바꿨다면 업그레이드 뒤 직접 적용하세요. 적용하지 않으면 컨트롤러가 `unknown field` 를 기록하고 상태 머신 일부가 동작하지 않을 수 있습니다.
 
@@ -306,7 +308,7 @@ for kind in nodepools machines; do
 done
 ```
 
-status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 고친 새 파일을 준비만 하고, 5에서 반영합니다. 새 CRD 가 설치되기 전에 반영하면 적용이 실패합니다. `onp-values.yaml` 에 `onp.io/` 키가 있으면 새 이름으로 바꿉니다.
+status 와 어노테이션은 옮기지 않습니다. `onp.io/pool` 처럼 직접 정한 라벨과 taint 는 ONP 가 읽지 않으므로 그대로 둡니다. 매니페스트를 Git 에 두고 있다면 `apiVersion` 과 `onp.io/managed` 를 고친 새 파일을 준비만 하고, 5에서 반영합니다. 새 CRD 가 설치되기 전에 반영하면 적용이 실패합니다. `onp-values.yaml` 에 `onp.io/` 키가 있으면 새 이름으로 바꾸고, 4의 "바뀐 Helm 값" 목록대로 고칩니다. Argo CD 로 배포했다면 Application 의 Helm 값을 똑같이 고칩니다. 옛 키를 남기면 새 기본값과 합쳐져, 6에서 옛 라벨을 지울 때 ONP 파드가 갈 노드를 잃습니다.
 
 0.8.6 이하라면 새 CRD 가 거부하는 값이 있을 수 있습니다. 지금 `./scripts/check-existing-objects.sh` 로 찾아 `onp-new-*.json` 을 고칩니다. 읽기만 하는 스크립트이고, 새 CRD 를 설치하기 전에 돌립니다.
 
@@ -340,6 +342,8 @@ kubectl get pods -A -o json \
 
 Deployment 같은 파드 템플릿에도 새 어노테이션을 더합니다. 그러지 않으면 다시 만들어진 파드가 보호를 잃습니다.
 
+kubelet 의 `--node-labels` 로 `onp.io/managed` 나 `onp.io/always-on` 을 단다면 거기에도 새 라벨을 더합니다. 그러지 않으면 꺼지면서 지워졌다가 다시 등록된 Node 에 새 라벨이 없어, shutdown-agent 가 뜨지 않고 끄기가 실패합니다.
+
 **4. 옛 ONP 를 지우고 새 버전을 설치합니다.** 새 버전의 이미지를 먼저 준비합니다. 직접 빌드한다면 옛 이미지와 다른 태그를 씁니다. 같은 태그를 다시 쓰면 이미지를 이미 받아 둔 노드에서 옛 바이너리가 뜨고, 새 객체를 읽지 못합니다.
 
 ```bash
@@ -348,10 +352,18 @@ make docker-push REGISTRY=<your-registry>/onp TAG=<new-tag>
 helm uninstall onp -n onp-system --wait
 kubectl -n onp-system get pods   # 옛 ONP 파드가 없어야 합니다
 
-helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
+helm install onp ./charts/onp -n onp-system --create-namespace -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
-`onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다. `namespace.create: true` 로 설치했다면 `helm uninstall` 이 네임스페이스와 그 안의 Secret 까지 지우므로 먼저 백업합니다.
+`onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다.
+
+이 버전에서 바뀐 Helm 값:
+
+- `wolAgent.listenAddr` 는 없어졌습니다. 지정했다면 지우고 `wolAgent.port` 만 씁니다.
+- `namespace.create` 와 `namespace.podSecurityEnforce` 는 없어졌습니다. 네임스페이스는 `--create-namespace` 나 `kubectl create namespace` 로 만들고 PSA 라벨을 직접 답니다. `namespace.create: true` 였다면 `helm uninstall` 이나 Argo CD 의 prune 이 네임스페이스와 그 안의 Secret 까지 지웁니다. 먼저 백업합니다. Argo CD 는 리비전을 바꾸기 전에 자동 sync 를 끄고, 그 Namespace 에 `argocd.argoproj.io/sync-options: Prune=false` 어노테이션을 답니다. 이 어노테이션이 없으면 나중에 prune 을 켤 때 지워집니다.
+- `controller.leaderElect` 의 기본값이 `true` 로 바뀌었습니다. `false` 로 지정했다면 그 줄을 지웁니다.
+- `placement.tolerations` 의 기본값이 `operator: Exists` 에서 컨트롤 플레인 taint 2개로 바뀌었습니다. 항상 켜진 노드에 직접 단 taint 가 있으면 이 값에 더합니다.
+- 차트가 모르는 키와 틀린 타입을 거부합니다(`values.schema.json`). 옛 값 파일에서 없어진 키와 오타를 지웁니다.
 
 2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
 
@@ -376,7 +388,7 @@ kubectl get machines.onp.zzzinho.github.io
 
 Node 가 Ready 면 새 Machine 은 전원 명령 없이 `Ready` 가 됩니다. Ready 가 아니면 `Off` 로 시작합니다.
 
-**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다. 워크로드의 `nodeSelector`·affinity 나 kubelet 의 `--node-labels` 에 `onp.io/managed`, `onp.io/always-on` 이 있으면 새 이름으로 먼저 바꿉니다. 그러지 않으면 그 파드가 Pending 으로 남거나, 다시 등록된 Node 에 새 라벨이 없습니다.
+**6. 확인한 뒤 옛 것을 지웁니다.** 옛 CRD 를 지우면 옛 Machine·NodePool 도 모두 지워집니다. 워크로드의 `nodeSelector`·affinity 에 `onp.io/managed`, `onp.io/always-on` 이 있으면 새 이름으로 먼저 바꿉니다. 그러지 않으면 그 파드가 Pending 으로 남습니다. kubelet 의 `--node-labels` 에서도 옛 라벨을 뺍니다.
 
 ```bash
 kubectl label node --all onp.io/always-on- onp.io/managed-
@@ -388,7 +400,7 @@ kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
 
 파드 템플릿의 옛 어노테이션도 지웁니다.
 
-**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 새 이미지 태그와 함께 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 의 옛 객체에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 `Prune=false` 라 남습니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
+**Argo CD 로 배포했다면** 4의 `helm` 명령 대신 새 리비전을 새 이미지 태그와 함께 sync 합니다. NodePool 이 Git 에 있으면 2의 변경은 Git 의 옛 객체에서 합니다. 새 Machine·NodePool 은 이 sync 에 넣지 않고, 옛 ONP 파드가 모두 사라진 뒤 5에서 더합니다. 옛 CRD 는 0.8.2 부터 `Prune=false` 라 남습니다. 그 전 버전에서는 prune 이 옛 CRD 와 객체를 지울 수 있으니 prune 을 끄고 sync 합니다. 옛 객체를 다른 Application 이 관리하면 prune 될 수 있으니 1의 백업을 먼저 합니다.
 
 #### 0.9.0 이하에서 올릴 때: drain 이 내리는 파드
 
