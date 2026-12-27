@@ -360,6 +360,7 @@ helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string imag
 - `wolAgent.listenAddr` 는 없어졌습니다. 지정했다면 지우고 `wolAgent.port` 만 씁니다.
 - `namespace.create` 와 `namespace.podSecurityEnforce` 는 없어졌습니다. 네임스페이스는 `--create-namespace` 나 `kubectl create namespace` 로 만들고 PSA 라벨을 직접 답니다. `namespace.create: true` 였다면 `helm uninstall` 이나 Argo CD 의 prune 이 네임스페이스와 그 안의 Secret 까지 지웁니다. 먼저 백업하고, Argo CD 는 prune 을 끄고 sync 합니다.
 - `placement.tolerations` 의 기본값이 `operator: Exists` 에서 컨트롤 플레인 taint 2개로 바뀌었습니다. 항상 켜진 노드에 직접 단 taint 가 있으면 이 값에 더합니다.
+- 차트가 모르는 키와 틀린 타입을 거부합니다(`values.schema.json`). 옛 값 파일에서 없어진 키와 오타를 지웁니다.
 
 2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
 

@@ -1,0 +1,218 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "duration": {
+      "type": "string",
+      "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+    },
+    "positiveDuration": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/duration"
+        },
+        {
+          "pattern": "^[^-]*[1-9]"
+        }
+      ]
+    },
+    "logLevel": {
+      "type": "string",
+      "pattern": "^([Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ee][Rr][Rr][Oo][Rr])$"
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "global": {
+      "type": "object"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      },
+      "required": [
+        "pullPolicy",
+        "registry",
+        "repository",
+        "tag"
+      ]
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "controller": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bootTimeout": {
+          "$ref": "#/definitions/duration"
+        },
+        "powerOnRetryTimeout": {
+          "$ref": "#/definitions/positiveDuration"
+        },
+        "shutdownTimeout": {
+          "$ref": "#/definitions/duration"
+        },
+        "nodeLossGracePeriod": {
+          "$ref": "#/definitions/duration"
+        },
+        "logLevel": {
+          "$ref": "#/definitions/logLevel"
+        },
+        "leaderElect": {
+          "type": "boolean"
+        },
+        "resources": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "replicas",
+        "bootTimeout",
+        "powerOnRetryTimeout",
+        "shutdownTimeout",
+        "nodeLossGracePeriod",
+        "logLevel",
+        "leaderElect"
+      ]
+    },
+    "wolAgent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "logLevel": {
+          "$ref": "#/definitions/logLevel"
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "enabled",
+            "existingSecret"
+          ]
+        },
+        "resources": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "port",
+        "logLevel",
+        "auth"
+      ]
+    },
+    "shutdownAgent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "logLevel": {
+          "$ref": "#/definitions/logLevel"
+        },
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array"
+        },
+        "resources": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "logLevel"
+      ]
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array"
+        }
+      },
+      "required": []
+    }
+  },
+  "required": [
+    "image",
+    "controller",
+    "wolAgent",
+    "shutdownAgent"
+  ]
+}

@@ -360,6 +360,7 @@ Helm values that changed in this version:
 - `wolAgent.listenAddr` is gone. If you set it, remove it and use only `wolAgent.port`.
 - `namespace.create` and `namespace.podSecurityEnforce` are gone. Create the namespace with `--create-namespace` or `kubectl create namespace`, and add the PSA label yourself. If you used `namespace.create: true`, `helm uninstall` or an Argo CD prune also deletes the namespace and the Secrets in it. Back them up first, and sync with prune turned off in Argo CD.
 - The default of `placement.tolerations` changed from `operator: Exists` to the two control plane taints. If your always-on nodes have taints of your own, add them to this value.
+- The chart now rejects unknown keys and wrong types (`values.schema.json`). Remove the keys that are gone, and any typos, from your old values files.
 
 If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
 
