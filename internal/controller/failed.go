@@ -35,8 +35,8 @@ func (r *MachineReconciler) reconcileFailed(ctx context.Context, m *v1alpha1.Mac
 	}
 	failure := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
 	if failure == nil || failure.Status != metav1.ConditionFalse {
-		// Failed by 0.8.6 or earlier on a drain timeout, the only failure that left
-		// Ready as it was. A drain timeout returns the Machine to Ready now.
+		// fail writes Ready=False along with the state, so this state was edited by hand
+		// and no failure is recorded. Ready follows the Node, down to Off if it is lost.
 		return ctrl.Result{}, r.leaveFailed(ctx, m, v1alpha1.MachineStateReady)
 	}
 	up, err := nodeIsReady(ctx, r.Client, m.Spec.NodeName)

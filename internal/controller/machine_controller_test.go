@@ -1197,7 +1197,7 @@ func TestDrainTimeoutResolution(t *testing.T) {
 			want:   60 * time.Second,
 		},
 		{
-			name:   "a timeout stored before the CRD's minimum is raised to it",
+			name:   "a timeout below the CRD's minimum is raised to it",
 			labels: map[string]string{"pool": "a"},
 			pools:  []client.Object{nodePool("pool-a", map[string]string{"pool": "a"}, ptrInt32(5))},
 			want:   20 * time.Second,

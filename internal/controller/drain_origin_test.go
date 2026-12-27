@@ -93,8 +93,8 @@ func idleMachine() *v1alpha1.Machine {
 	return sdMachine("a", stReady, &since)
 }
 
-// drainingMachine is Machine "a", its drain started since ago for by; "" is a drain
-// 0.9.0 started, which did not say.
+// drainingMachine is Machine "a", its drain started since ago for by; "" is a status
+// edited by hand, which does not say.
 func drainingMachine(by string, since time.Duration) *v1alpha1.Machine {
 	m := idleMachine()
 	start := metav1.NewTime(time.Now().Truncate(time.Second).Add(-since))
@@ -157,8 +157,8 @@ func TestScaleDownStopsAtAPod(t *testing.T) {
 		{name: "the pod arrives after the cordon", machine: idleMachine(), node: upNode(), arrives: cordoned},
 		{name: "drain.force does not make scale-down evict", machine: idleMachine(), node: upNode(), force: true, arrives: picked},
 		{name: "a controller that was away past the drain timeout does not count one", machine: drainingMachine(drainByScaleDown, time.Hour), node: onpCordonedReadyNode("a")},
-		{name: "a drain 0.9.0 started, which does not say who asked for it", machine: drainingMachine("", drainPollInterval), node: onpCordonedReadyNode("a")},
-		{name: "a drain 0.9.0 started, with its drain-now left on the Machine", machine: leftover, node: onpCordonedReadyNode("a")},
+		{name: "a drain that does not say who asked for it, its status edited by hand", machine: drainingMachine("", drainPollInterval), node: onpCordonedReadyNode("a")},
+		{name: "a drain that does not say who asked for it, with a drain-now on the Machine", machine: leftover, node: onpCordonedReadyNode("a")},
 		{name: "an operator's cordon stays", machine: idleMachine(), node: operatorCordon, arrives: picked, keepsCordon: true},
 	}
 	for _, tt := range tests {
@@ -388,6 +388,28 @@ func TestHalfStoppedScaleDownDoesNotGoOn(t *testing.T) {
 	r.wantStates(stDraining, stReady)
 }
 
+// TestScaleDownThatCannotCordonSaysSo: when the API server refuses the cordon, as an
+// admission webhook may, the scale-down stops and its Event names the cordon.
+func TestScaleDownThatCannotCordonSaysSo(t *testing.T) {
+	t.Parallel()
+
+	r := newDrainRun(t, false, idleMachine(), upNode())
+	r.refusePatches(func(obj client.Object) error {
+		if _, ok := obj.(*corev1.Node); ok {
+			return errors.New("admission webhook denied the request")
+		}
+		return nil
+	})
+	r.run(time.Minute)
+
+	r.wantStates(stReady, stDraining, stReady)
+	want := `Normal ScaleDownAborted not powering off Node "a": it is empty but not cordoned: ` +
+		"its cordon was refused (see the controller log) or lifted, so a pod may be on its way to it; back to Ready without evicting anything"
+	if events := drainEvents(r.machineRec); !slices.Contains(events, want) {
+		t.Errorf("Events = %q, want %q", events, want)
+	}
+}
+
 // TestStoppedScaleDownLiftsACordonTheCacheMissed: a pod that arrives right behind the
 // cordon stops the scale-down while the Node cache still shows the node as it was. The
 // cordon is lifted all the same, or the Ready Machine's node would take no more pods.
@@ -433,6 +455,10 @@ func TestDrainTimeoutNamesWhatIsLeft(t *testing.T) {
 		change(p)
 		return p
 	}
+	terminating := func(p *corev1.Pod) {
+		now := metav1.Now()
+		p.DeletionTimestamp, p.Finalizers = &now, []string{"keep"}
+	}
 	bare := pod("bare", func(p *corev1.Pod) { p.OwnerReferences = nil })
 	tests := []struct {
 		name string
@@ -442,12 +468,13 @@ func TestDrainTimeoutNamesWhatIsLeft(t *testing.T) {
 		{name: "a pod without a controller", pods: []client.Object{bare}, want: "default/bare (no controller to create it again)"},
 		{name: "a do-not-disrupt pod", pods: []client.Object{doNotDisruptPod("kept", "a")}, want: "default/kept (do-not-disrupt)"},
 		{name: "a pod its budget holds", pods: []client.Object{normalPod("held", "a")}, want: "default/held (eviction not granted, check its PodDisruptionBudget)"},
-		{name: "a pod still shutting down", pods: []client.Object{pod("slow", func(p *corev1.Pod) {
-			now := metav1.Now()
-			p.DeletionTimestamp, p.Finalizers = &now, []string{"keep"}
-		})}, want: "default/slow (still terminating)"},
+		{name: "a pod still shutting down", pods: []client.Object{pod("slow", terminating)}, want: "default/slow (still terminating)"},
 		{name: "more pods than it names", pods: []client.Object{doNotDisruptPod("p1", "a"), doNotDisruptPod("p2", "a"), doNotDisruptPod("p3", "a"), doNotDisruptPod("p4", "a"), doNotDisruptPod("p5", "a")},
 			want: "default/p3 (do-not-disrupt), 2 more"},
+		{name: "a pod no drain evicts comes first, and one on its way out last", pods: []client.Object{pod("p1", terminating), normalPod("p2", "a"), normalPod("p3", "a"),
+			pod("p4", func(p *corev1.Pod) { p.OwnerReferences = nil })},
+			want: "still on it: default/p4 (no controller to create it again), default/p2 (eviction not granted, check its PodDisruptionBudget), " +
+				"default/p3 (eviction not granted, check its PodDisruptionBudget), 1 more"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

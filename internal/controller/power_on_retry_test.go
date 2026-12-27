@@ -607,10 +607,9 @@ func TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot(t *testing.T) {
 	}
 }
 
-// TestOffTransitionClosesPowerOnFailure: a failed power-on left on a Machine
-// that later ran (0.8.2 kept it on a Machine adopted Ready) is closed when the
-// Machine goes Off, so the next wake gets its own retry timeout instead of
-// failing on its first transient error.
+// TestOffTransitionClosesPowerOnFailure: a failed power-on left on a Machine whose
+// node then ran is closed when the Machine goes Off, so the next wake gets its own
+// retry timeout instead of failing on its first transient error.
 func TestOffTransitionClosesPowerOnFailure(t *testing.T) {
 	t.Parallel()
 
@@ -627,10 +626,11 @@ func TestOffTransitionClosesPowerOnFailure(t *testing.T) {
 		goOff func(t *testing.T, f *capFixture)
 	}{
 		{
-			name: "node lost",
+			name: "a node that came up by hand, refused the template and was lost",
 			setup: func() (*v1alpha1.Machine, *corev1.Node) {
-				m := scaleMachine("m", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateReady)
-				m.Status.Conditions = append([]metav1.Condition(nil), stale...)
+				m := scaleMachine("m", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateFailed)
+				m.Status.Conditions = append([]metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+					Reason: reasonTemplateRejected, LastTransitionTime: metav1.NewTime(scaleUpBase.Add(-time.Hour))}}, stale...)
 				return m, notReadyNode("m")
 			},
 			goOff: func(t *testing.T, f *capFixture) {
@@ -640,7 +640,7 @@ func TestOffTransitionClosesPowerOnFailure(t *testing.T) {
 			},
 		},
 		{
-			name: "powered off by ONP",
+			name: "a node ONP powered off",
 			setup: func() (*v1alpha1.Machine, *corev1.Node) {
 				m := scaleMachine("m", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateShuttingDown)
 				m.Status.Conditions = append([]metav1.Condition(nil), stale...)

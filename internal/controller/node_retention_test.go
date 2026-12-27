@@ -585,8 +585,8 @@ func TestReconcileOffDeletesNodeOnRealShutdownTimeline(t *testing.T) {
 	}
 }
 
-// TestReconcileOffKeepsNodeWithoutPowerOffTime: a Machine that went Off before
-// powerOffTime existed (an older controller) has no anchor to judge the kubelet
+// TestReconcileOffKeepsNodeWithoutPowerOffTime: a Machine that reads as powered off
+// without a powerOffTime, its status edited by hand, has no anchor to judge the kubelet
 // by, so its Node is kept until the next ONP power-off stamps one.
 func TestReconcileOffKeepsNodeWithoutPowerOffTime(t *testing.T) {
 	t.Parallel()
