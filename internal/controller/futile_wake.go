@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -52,7 +53,7 @@ type futileHold struct {
 // awaitedWake is how long the node of a Machine has been open to the pod: Ready, with
 // room for it and no other workload.
 type awaitedWake struct {
-	// since is when the node came open: when it went Ready, or was last seen not open.
+	// since is when the node came open (see inServiceSince), or was last seen not open.
 	// It is zero until the Machine is seen Ready.
 	since time.Time
 	// before is how long it was open in earlier wakes, each drained too soon to judge.
@@ -82,13 +83,28 @@ func (w *podWake) observe(m *v1alpha1.Machine, open bool, now time.Time) bool {
 		w.awaited[m.Name] = seen
 		return seen.before >= readySettle
 	}
-	if c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady); !open || c == nil {
+	if start, ok := inServiceSince(m); !open || !ok {
 		seen.since = now
-	} else if c.LastTransitionTime.After(seen.since) {
-		seen.since = c.LastTransitionTime.Time
+	} else if start.After(seen.since) {
+		seen.since = start
 	}
 	w.awaited[m.Name] = seen
 	return now.Sub(seen.since) >= readySettle
+}
+
+// inServiceSince is when the node of a Ready Machine began to take pods: when it went
+// Ready, or when a drain was stopped after that, which had it cordoned until then. It
+// reports false when the Machine has no Ready condition.
+func inServiceSince(m *v1alpha1.Machine) (time.Time, bool) {
+	ready := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
+	if ready == nil {
+		return time.Time{}, false
+	}
+	drain := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionDrainSucceeded)
+	if drain != nil && drain.Status == metav1.ConditionFalse && drain.LastTransitionTime.After(ready.LastTransitionTime.Time) {
+		return drain.LastTransitionTime.Time, true
+	}
+	return ready.LastTransitionTime.Time, true
 }
 
 // hold begins the wait after a futile wake of the named Machine.

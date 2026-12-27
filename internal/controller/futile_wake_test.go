@@ -276,6 +276,23 @@ func (s *wakeStory) isDrained(name string) {
 	})
 }
 
+// startsDraining begins a drain of a node that is up, and stopsDraining ends it before
+// any power-off: the node is back in service, Ready since it booted.
+func (s *wakeStory) startsDraining(name string) {
+	s.set(name, true, func(m *v1alpha1.Machine, now metav1.Time) {
+		m.Status.State, m.Status.DrainStartTime = stDraining, &now
+		markDrainRunning(m, drainByOperator)
+	})
+}
+
+func (s *wakeStory) stopsDraining(name string) {
+	s.set(name, true, func(m *v1alpha1.Machine, now metav1.Time) {
+		m.Status.State, m.Status.DrainStartTime = stReady, nil
+		setCondition(m, v1alpha1.ConditionDrainSucceeded, metav1.ConditionFalse, reasonDrainTimeout, "")
+		condition(m, v1alpha1.ConditionDrainSucceeded).LastTransitionTime = now
+	})
+}
+
 func (s *wakeStory) isLost(name string) {
 	s.set(name, false, func(m *v1alpha1.Machine, now metav1.Time) {
 		m.Status.State = stOff
@@ -497,6 +514,33 @@ func TestFutileWake(t *testing.T) {
 				s.isDrained("a")
 				s.pass(time.Minute)
 				s.comesUp("a")
+				s.pass(time.Minute)
+			},
+		},
+		{
+			name: "a drain of the node was stopped: the time it was cordoned does not count, and it is woken again",
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(30 * time.Second)
+				s.startsDraining("a")
+				s.pass(5 * time.Minute)
+				s.stopsDraining("a")
+				s.pass(30 * time.Second)
+				s.isDrained("a")
+				s.pass(time.Minute)
+			},
+			want: []string{"a"},
+		},
+		{
+			name: "a drain of the node was stopped and the node then settled: it is not woken again",
+			story: func(s *wakeStory) {
+				s.comesUp("a")
+				s.pass(30 * time.Second)
+				s.startsDraining("a")
+				s.pass(5 * time.Minute)
+				s.stopsDraining("a")
+				s.pass(3 * time.Minute)
+				s.isDrained("a")
 				s.pass(time.Minute)
 			},
 		},
