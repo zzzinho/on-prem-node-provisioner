@@ -265,7 +265,6 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `wolAgent.auth.existingSecret` | `""` | Use this for a Secret that you created yourself (key `token`). Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set this value there. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | Nodes that run the shutdown-agent. |
 | `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | Nodes that run the controller and the wol-agent. |
-| `namespace.create` | `false` | If `true`, the chart creates the namespace and adds the PSA label (`namespace.podSecurityEnforce`, default `privileged`). In this case, install without `--create-namespace`. |
 
 All values are in [`charts/onp/values.yaml`](charts/onp/values.yaml).
 
@@ -353,11 +352,12 @@ kubectl -n onp-system get pods   # no old ONP Pods
 helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
-`onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
+`onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects.
 
 Helm values that changed in this version:
 
 - `wolAgent.listenAddr` is gone. If you set it, remove it and use only `wolAgent.port`.
+- `namespace.create` and `namespace.podSecurityEnforce` are gone. Create the namespace with `--create-namespace` or `kubectl create namespace`, and add the PSA label yourself. If you used `namespace.create: true`, `helm uninstall` or an Argo CD prune also deletes the namespace and the Secrets in it. Back them up first, and sync with prune turned off in Argo CD.
 
 If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
 

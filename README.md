@@ -265,7 +265,6 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값을 지정하세요. |
 | `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | shutdown-agent 배치 대상. |
 | `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | 컨트롤러와 wol-agent 배치 대상. |
-| `namespace.create` | `false` | `true` 면 차트가 네임스페이스를 만들고 PSA 라벨(`namespace.podSecurityEnforce`, 기본 `privileged`)을 붙입니다. 이때는 `--create-namespace` 없이 설치합니다. |
 
 전체 값은 [`charts/onp/values.yaml`](charts/onp/values.yaml) 에 있습니다.
 
@@ -353,11 +352,12 @@ kubectl -n onp-system get pods   # 옛 ONP 파드가 없어야 합니다
 helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
 ```
 
-`onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다. `namespace.create: true` 로 설치했다면 `helm uninstall` 이 네임스페이스와 그 안의 Secret 까지 지우므로 먼저 백업합니다.
+`onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다.
 
 이 버전에서 바뀐 Helm 값:
 
 - `wolAgent.listenAddr` 는 없어졌습니다. 지정했다면 지우고 `wolAgent.port` 만 씁니다.
+- `namespace.create` 와 `namespace.podSecurityEnforce` 는 없어졌습니다. 네임스페이스는 `--create-namespace` 나 `kubectl create namespace` 로 만들고 PSA 라벨을 직접 답니다. `namespace.create: true` 였다면 `helm uninstall` 이나 Argo CD 의 prune 이 네임스페이스와 그 안의 Secret 까지 지웁니다. 먼저 백업하고, Argo CD 는 prune 을 끄고 sync 합니다.
 
 2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
 

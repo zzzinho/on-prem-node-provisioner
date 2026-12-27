@@ -104,19 +104,9 @@ placement:
   tolerations:
     - operator: Exists
 
-# The release namespace must permit the privileged shutdown-agent DaemonSet. On a
-# cluster that enforces Pod Security Admission, the namespace needs the
-# `pod-security.kubernetes.io/enforce: privileged` label.
-#
-# If you install with `helm install --create-namespace`, Helm does not label the
-# namespace; set `kubectl label ns <ns> pod-security.kubernetes.io/enforce=privileged`
-# yourself, or let the chart own the namespace by setting create: true here and
-# installing WITHOUT --create-namespace.
-namespace:
-  # When true, the chart creates the release namespace and stamps the PSA label
-  # below on it. Leave false (the default) when you manage the namespace yourself
-  # or use --create-namespace.
-  create: false
-  # Pod Security Standard enforced on the namespace when create is true. Must be
-  # privileged for the shutdown-agent to schedule.
-  podSecurityEnforce: privileged
+# The release namespace must permit the privileged shutdown-agent DaemonSet. The
+# chart does not create or label it: Helm stores the release in the namespace
+# before it applies any template, so the namespace has to exist already. Create it
+# yourself (or use `helm install --create-namespace`), and on a cluster that
+# enforces Pod Security Admission label it:
+#   kubectl label ns <ns> pod-security.kubernetes.io/enforce=privileged
