@@ -1,5 +1,7 @@
 # 기여 안내
 
+[English](CONTRIBUTING.en.md)
+
 ONP 에 관심을 가져 주셔서 고맙습니다. 이 문서는 코드를 빌드·테스트하고 PR 을 올리는 방법을 정리합니다. 프로젝트가 무엇이고 어떻게 동작하는지는 [`README.md`](README.md) 를 먼저 읽어 주세요.
 
 ## 시작하기 전에
@@ -26,7 +28,7 @@ ONP 에 관심을 가져 주셔서 고맙습니다. 이 문서는 코드를 빌�
 ```bash
 make build      # go build ./...
 make vet        # go vet ./...
-make test       # go test ./...
+make test       # go test ./... + test/crdvalidation
 make fmt        # gofmt -w .
 ```
 
@@ -47,7 +49,7 @@ make generate   # zz_generated.deepcopy.go
 make manifests  # config/crd/bases, charts/onp/crds, config/rbac/role.yaml
 ```
 
-`make manifests` 는 `config/crd/bases` 의 CRD 를 `charts/onp/crds` 로 복사해 두 경로를 똑같이 유지합니다. 필드 주석은 CRD 의 `description` 이 되므로 사용자가 읽을 설명으로 씁니다. CI 는 `make manifests` 를 돌린 뒤 `git diff --exit-code` 로 생성물이 커밋과 다른지 검사합니다.
+`make manifests` 는 `config/crd/bases` 의 CRD 를 `charts/onp/crds` 로 복사해 두 경로를 똑같이 유지합니다. 필드 주석은 CRD 의 `description` 이 되므로 사용자가 읽을 설명으로 씁니다. CI 는 `make manifests` 를 돌린 뒤 `git status --porcelain` 으로 생성물이 커밋과 다른지 검사합니다.
 
 컨트롤러 RBAC 를 바꿨다면 `config/rbac/role.yaml` 과 차트의 `charts/onp/templates/clusterrole.yaml` 규칙을 함께 맞춥니다(차트 쪽은 손으로 옮깁니다).
 
@@ -69,6 +71,8 @@ make manifests  # config/crd/bases, charts/onp/crds, config/rbac/role.yaml
 3. 위의 빌드·테스트·생성물 검사를 로컬에서 통과시킵니다.
 4. `main` 을 대상으로 PR 을 엽니다. 본문에는 무엇을 왜 바꿨는지, 동작 변화와 업그레이드 시 주의점(CRD·RBAC 변경 여부), 어떻게 검증했는지를 적습니다.
 5. CI 와 DCO 검사가 통과하고 리뷰가 끝나면 메인테이너가 머지합니다.
+
+문서를 고치면 한국어판과 영어판을 함께 고칩니다. 한쪽 언어가 어려우면 PR 에 적어 주세요.
 
 실하드웨어가 필요한 검증(WoL wake, 전원 차단)은 [`docs/e2e/`](docs/e2e/README.md) 의 시나리오를 참고하세요. 실하드웨어 검증이 없어도 PR 을 올릴 수 있습니다. 단위 테스트로 확인한 범위를 본문에 적어 주세요.
 
