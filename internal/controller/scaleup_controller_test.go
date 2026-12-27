@@ -222,6 +222,24 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 			wantEvent: true,
 		},
 		{
+			name: "failed machine an operator asked to wake blocks another fit machine, whatever its last power-on did",
+			pod:  pendingPod("1", "1Gi", true),
+			machines: []client.Object{
+				func() client.Object {
+					m := scaleMachine("failed", gpu, "4", "8Gi", v1alpha1.MachineStateFailed)
+					m.Annotations = map[string]string{v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue}
+					m.Status.Conditions = []metav1.Condition{{
+						Type: v1alpha1.ConditionPowerOnSucceeded, Status: metav1.ConditionFalse,
+						Reason: reasonPowerOnTimeout, LastTransitionTime: metav1.NewTime(scaleUpBase),
+					}}
+					return m
+				}(),
+				scaleMachine("idle", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
+			},
+			wantWoken: []string{"failed"},
+			wantEvent: false,
+		},
+		{
 			name: "machine that just reached Ready holds waking another fit machine",
 			pod:  pendingPod("1", "1Gi", true),
 			machines: []client.Object{
@@ -554,6 +572,20 @@ func TestScaleUpGuards(t *testing.T) {
 				scaleMachine("idle", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
 			},
 			wantWoken: []string{"idle"},
+		},
+		{
+			name: "maxNodes: a Failed member an operator asked to wake takes a slot with its node down",
+			pool: gpuPoolWithGuards(int32Ptr(1), nil, nil),
+			machines: []client.Object{
+				func() client.Object {
+					m := scaleMachine("too-small", gpu, "500m", "8Gi", v1alpha1.MachineStateFailed)
+					m.Annotations = map[string]string{v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue}
+					return m
+				}(),
+				scaleMachine("idle", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
+			},
+			wantWoken:        []string{"too-small"},
+			wantBlockedEvent: true,
 		},
 		{
 			name: "maxNodes under cap: off member woken",

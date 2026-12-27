@@ -6,8 +6,8 @@
 // annotation, so the controller is idempotent across restarts.
 //
 // It drives the whole lifecycle: the wake path (Off -> Booting -> Ready, with a
-// boot-timeout to Failed) and the drain path (Ready -> Draining -> ShuttingDown
-// -> Off). Failed is the only state it leaves alone: an operator resolves it.
+// boot-timeout to Failed), the drain path (Ready -> Draining -> ShuttingDown
+// -> Off), and the ways out of Failed (failed.go).
 package controller
 
 import (
@@ -104,6 +104,12 @@ const drainPollInterval = 10 * time.Second
 // the same instant ONP confirms the power-off, so this is the usual case, not an
 // error; the retry does not wait on a further Node event to come.
 const nodeReleaseRetryInterval = time.Second
+
+// minDrainTimeout is the shortest drain budget honored: one poll for the cordon to
+// settle and one to see the node empty. The CRD refuses less, but a NodePool
+// stored before it did keeps its value, and an empty node would then go from
+// Draining back to Ready over and over.
+const minDrainTimeout = 2 * drainPollInterval
 
 // defaultDrainTimeout is the drain budget used when the Machine's NodePool sets
 // no drain.timeoutSeconds (or no pool matches). It mirrors DESIGN.md 3.3.
@@ -206,8 +212,9 @@ func (r *MachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.reconcileDraining(ctx, &m)
 	case v1alpha1.MachineStateShuttingDown:
 		return r.reconcileShuttingDown(ctx, &m)
+	case v1alpha1.MachineStateFailed:
+		return r.reconcileFailed(ctx, &m)
 	default:
-		// Failed: a terminal state an operator must resolve by hand.
 		logger.V(1).Info("no-op state", "state", m.Status.State)
 		return ctrl.Result{}, nil
 	}
@@ -281,7 +288,7 @@ func (r *MachineReconciler) reconcileOff(ctx context.Context, m *v1alpha1.Machin
 		if powerOnRetryExpired(m, now, r.PowerOnRetryTimeout) {
 			msg := fmt.Sprintf("power-on kept failing for %s: %v", r.PowerOnRetryTimeout, err)
 			setCondition(m, v1alpha1.ConditionPowerOnSucceeded, metav1.ConditionFalse, reasonPowerOnTimeout, msg)
-			return r.failBoot(ctx, m, reasonPowerOnTimeout, msg)
+			return ctrl.Result{}, r.fail(ctx, m, reasonPowerOnTimeout, msg)
 		}
 		if uerr := r.Status().Update(ctx, m); uerr != nil {
 			return ctrl.Result{}, fmt.Errorf("update machine %q after power-on failure: %w", m.Name, uerr)
@@ -395,7 +402,7 @@ func (r *MachineReconciler) reconcileBooting(ctx context.Context, m *v1alpha1.Ma
 	}
 
 	if r.bootTimedOut(m) {
-		return r.failBoot(ctx, m, reasonBootTimeout,
+		return ctrl.Result{}, r.fail(ctx, m, reasonBootTimeout,
 			fmt.Sprintf("Node %q not Ready within %s", m.Spec.NodeName, r.BootTimeout))
 	}
 
@@ -423,11 +430,11 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 	// label passes fit but never binds, looping wake -> empty -> drain -> wake.
 	if err := r.applyNodeTemplate(ctx, m); err != nil {
 		if apierrors.IsInvalid(err) {
-			return r.failBoot(ctx, m, reasonTemplateRejected,
+			return ctrl.Result{}, r.fail(ctx, m, reasonTemplateRejected,
 				fmt.Sprintf("Node %q rejected the template: %v", m.Spec.NodeName, err))
 		}
 		if r.bootTimedOut(m) {
-			return r.failBoot(ctx, m, reasonBootTimeout,
+			return ctrl.Result{}, r.fail(ctx, m, reasonBootTimeout,
 				fmt.Sprintf("Node %q is Ready but the template could not be applied within %s: %v", m.Spec.NodeName, r.BootTimeout, err))
 		}
 		return ctrl.Result{}, err
@@ -456,6 +463,17 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 	if bootStart != nil {
 		metrics.ObserveScaleUpLatency(r.Clock.Since(bootStart.Time))
 	}
+	r.announceReady(m, uncordoned, drift)
+	// Clear the trigger so a stale annotation does not re-wake the node later.
+	if err := r.removeWakeAnnotation(ctx, m); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
+// announceReady sends the Events of a Machine that has just become Ready: whether
+// ONP's cordon was lifted on the way, and the capacity drift found, if any.
+func (r *MachineReconciler) announceReady(m *v1alpha1.Machine, uncordoned bool, drift string) {
 	r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonReady, "Node %q is Ready", m.Spec.NodeName)
 	if uncordoned {
 		r.Recorder.Eventf(m, corev1.EventTypeNormal, reasonUncordoned,
@@ -466,11 +484,6 @@ func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Mach
 			"declared spec.capacity differs from Node %q allocatable: %s (fit uses the smaller of the two; reconcile this by hand)",
 			m.Spec.NodeName, drift)
 	}
-	// Clear the trigger so a stale annotation does not re-wake the node later.
-	if err := r.removeWakeAnnotation(ctx, m); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
 }
 
 // markReady writes the Ready transition into a Machine's status.
@@ -489,6 +502,7 @@ func markReady(m *v1alpha1.Machine) {
 // gets its own retry timeout.
 func markOff(m *v1alpha1.Machine, reason, message string) {
 	m.Status.State = v1alpha1.MachineStateOff
+	m.Status.BootStartTime = nil // 0.8.6 kept one on a Failed Machine
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, message)
 	closePowerOnFailure(m)
 }
@@ -529,12 +543,18 @@ func (r *MachineReconciler) commitStatus(ctx context.Context, m *v1alpha1.Machin
 	return true, nil
 }
 
-// failBoot moves a Machine that cannot finish booting into Failed — terminal, an
-// operator resolves it — with a Ready=False condition and a Warning Event.
-func (r *MachineReconciler) failBoot(ctx context.Context, m *v1alpha1.Machine, reason, message string) (ctrl.Result, error) {
+// fail moves a Machine into Failed with a Ready=False condition and a Warning Event.
+// The wake request that led here is spent, and goes only once Failed is written: an
+// Off Machine without wake-now holds no maxNodes slot, and another could be woken in
+// its place. If the removal fails, the Machine reads as asked to wake and is tried
+// once more, with its slot held all along.
+func (r *MachineReconciler) fail(ctx context.Context, m *v1alpha1.Machine, reason, message string) error {
 	m.Status.State = v1alpha1.MachineStateFailed
-	// Ready is usually False already; stamp it afresh so its transition time
-	// says when the Machine was failed (failedWakeHoldUntil counts from it).
+	m.Status.BootStartTime = nil
+	m.Status.ShutdownStartTime = nil
+	// Ready is usually False already; stamp it afresh so its transition time says
+	// when the Machine was failed (failedWakeHoldUntil and reconcileFailed count
+	// from it).
 	meta.RemoveStatusCondition(&m.Status.Conditions, v1alpha1.ConditionReady)
 	meta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{
 		Type:               v1alpha1.ConditionReady,
@@ -545,15 +565,10 @@ func (r *MachineReconciler) failBoot(ctx context.Context, m *v1alpha1.Machine, r
 		Message:            message,
 	})
 	if err := r.Status().Update(ctx, m); err != nil {
-		return ctrl.Result{}, fmt.Errorf("fail machine %q: %w", m.Name, err)
+		return fmt.Errorf("fail machine %q: %w", m.Name, err)
 	}
 	r.Recorder.Event(m, corev1.EventTypeWarning, reason, message)
-	// The wake request is spent: left in place it would power the node on again
-	// the moment an operator returns the Machine to Off.
-	if err := r.removeWakeAnnotation(ctx, m); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
+	return r.removeWakeAnnotation(ctx, m)
 }
 
 // resendPowerOn repeats the power-on while a Machine is Booting. One command can
@@ -612,7 +627,7 @@ func (r *MachineReconciler) reconcileReady(ctx context.Context, m *v1alpha1.Mach
 		return ctrl.Result{}, fmt.Errorf("check node %q readiness: %w", m.Spec.NodeName, err)
 	}
 	if !ready {
-		return r.reconcileReadyNodeLost(ctx, m)
+		return r.reconcileNodeLost(ctx, m)
 	}
 	if m.Status.NotReadySince != nil {
 		// The Node recovered within the grace window; drop the stale loss anchor.
@@ -626,7 +641,7 @@ func (r *MachineReconciler) reconcileReady(ctx context.Context, m *v1alpha1.Mach
 		return r.startDraining(ctx, m)
 	}
 	// A cordon marker left on a schedulable Node — someone uncordoned by hand after
-	// a Failed drain — would make a later operator cordon read as ONP's, and the
+	// a drain — would make a later operator cordon read as ONP's, and the
 	// next wake would lift it. Drop it while the Node is up and in service.
 	if err := r.dropStaleCordonMarker(ctx, m.Spec.NodeName); err != nil {
 		return ctrl.Result{}, err
@@ -682,12 +697,13 @@ func (r *MachineReconciler) startDraining(ctx context.Context, m *v1alpha1.Machi
 	return ctrl.Result{Requeue: true}, nil
 }
 
-// reconcileReadyNodeLost handles a Ready Machine whose backing Node has gone
-// NotReady outside any ONP-initiated drain. It anchors NotReadySince on first
+// reconcileNodeLost handles a Machine whose backing Node was up and has gone
+// NotReady with no power-off to confirm: a Ready one, or a Failed one whose Node
+// went down after the failure. It anchors NotReadySince on first
 // observation and requeues; once the Node has stayed NotReady for the whole grace
 // window it drops the Machine to Off, whence scale-up can wake it again. The
 // window absorbs brief kubelet blips so a transient NotReady does not flap state.
-func (r *MachineReconciler) reconcileReadyNodeLost(ctx context.Context, m *v1alpha1.Machine) (ctrl.Result, error) {
+func (r *MachineReconciler) reconcileNodeLost(ctx context.Context, m *v1alpha1.Machine) (ctrl.Result, error) {
 	if m.Status.NotReadySince == nil {
 		if err := r.stampNotReadySince(ctx, m); err != nil {
 			return ctrl.Result{}, err
@@ -704,18 +720,18 @@ func (r *MachineReconciler) reconcileReadyNodeLost(ctx context.Context, m *v1alp
 
 	m.Status.NotReadySince = nil
 	markOff(m, reasonNodeLost,
-		fmt.Sprintf("Node %q stayed NotReady for %s without an ONP drain; assuming powered off", m.Spec.NodeName, r.NodeLossGracePeriod))
+		fmt.Sprintf("Node %q stayed NotReady for %s with no power-off to confirm; assuming powered off", m.Spec.NodeName, r.NodeLossGracePeriod))
 	if err := r.Status().Update(ctx, m); err != nil {
 		return ctrl.Result{}, fmt.Errorf("move machine %q to Off after node loss: %w", m.Name, err)
 	}
 	r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonNodeLost,
-		"Node %q lost (NotReady for %s) with no ONP drain; Machine is Off", m.Spec.NodeName, r.NodeLossGracePeriod)
+		"Node %q lost (NotReady for %s) with no power-off to confirm; Machine is Off", m.Spec.NodeName, r.NodeLossGracePeriod)
 	return ctrl.Result{}, nil
 }
 
 // reconcileDraining cordons the backing Node and evicts its workload, then moves
 // the Machine to ShuttingDown once the node is empty. On drain timeout it stops
-// — uncordon + Failed + Event — rather than force-evicting, per the
+// — uncordon + Ready + Event — rather than force-evicting, per the
 // "조용히 데이터를 잃는 기본값은 만들지 않는다" default (DESIGN.md 3.3). The node stays
 // cordoned across Draining -> ShuttingDown -> Off; only the timeout path
 // uncordons.
@@ -753,14 +769,19 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 		if !uncordoned {
 			cordon = "its cordon is not ONP's and was left as is"
 		}
-		m.Status.State = v1alpha1.MachineStateFailed
+		// Nothing was powered off, so the node goes on serving; one that died during
+		// the drain takes the node-loss path from Ready. The condition is stamped
+		// afresh, so a second timeout says when it happened.
+		m.Status.State = v1alpha1.MachineStateReady
+		m.Status.DrainStartTime = nil
+		meta.RemoveStatusCondition(&m.Status.Conditions, v1alpha1.ConditionDrainSucceeded)
 		setCondition(m, v1alpha1.ConditionDrainSucceeded, metav1.ConditionFalse, reasonDrainTimeout,
 			fmt.Sprintf("Node %q did not drain within %s; %s", m.Spec.NodeName, timeout, cordon))
 		if err := r.Status().Update(ctx, m); err != nil {
-			return ctrl.Result{}, fmt.Errorf("fail machine %q on drain timeout: %w", m.Name, err)
+			return ctrl.Result{}, fmt.Errorf("return machine %q to Ready after drain timeout: %w", m.Name, err)
 		}
 		r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonDrainTimeout,
-			"Node %q did not drain within %s; %s; marked Failed", m.Spec.NodeName, timeout, cordon)
+			"Node %q did not drain within %s; %s; back to Ready", m.Spec.NodeName, timeout, cordon)
 		metrics.RecordDrainFailure(metrics.ReasonDrainTimeout)
 		return ctrl.Result{}, nil
 	}
@@ -784,7 +805,7 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 	// The node is empty for power-off once no workload pods remain — including any
 	// do-not-disrupt pods, which an unforced drain will not evict. So a node
 	// carrying only a do-not-disrupt pod never reads empty here; the drain stalls
-	// below until the timeout above fails it, rather than powering the node off
+	// below until the timeout above stops it, rather than powering the node off
 	// with the protected pod still on it. Evicted pods still terminating count too,
 	// so power-off waits out their graceful shutdown.
 	workload, err := podsKeepingNodeOn(ctx, r.Client, m.Spec.NodeName)
@@ -820,8 +841,8 @@ func (r *MachineReconciler) reconcileDraining(ctx context.Context, m *v1alpha1.M
 	}
 
 	// Evict only the drainable pods. do-not-disrupt pods are skipped (unless force),
-	// so they keep the node non-empty and the drain runs out the clock into Failed
-	// instead of disrupting them.
+	// so they keep the node non-empty and the drain runs out the clock instead of
+	// disrupting them.
 	for i := range workload {
 		if !isDrainable(&workload[i], force) {
 			continue
@@ -887,15 +908,10 @@ func (r *MachineReconciler) reconcileShuttingDown(ctx context.Context, m *v1alph
 		// while still running) — fail rather than poll forever or guess. The node is
 		// left cordoned for the operator to inspect.
 		if r.shutdownTimedOut(m) {
-			m.Status.State = v1alpha1.MachineStateFailed
-			m.Status.ShutdownStartTime = nil
-			setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reasonShutdownTimeout,
-				fmt.Sprintf("Node %q not seen going NotReady within %s after power-off was issued", m.Spec.NodeName, r.ShutdownTimeout))
-			if err := r.Status().Update(ctx, m); err != nil {
-				return ctrl.Result{}, fmt.Errorf("fail machine %q on shutdown timeout: %w", m.Name, err)
+			if err := r.fail(ctx, m, reasonShutdownTimeout,
+				fmt.Sprintf("Node %q not seen going NotReady within %s after power-off was issued", m.Spec.NodeName, r.ShutdownTimeout)); err != nil {
+				return ctrl.Result{}, err
 			}
-			r.Recorder.Eventf(m, corev1.EventTypeWarning, reasonShutdownTimeout,
-				"Node %q did not power off within %s; marked Failed", m.Spec.NodeName, r.ShutdownTimeout)
 			metrics.RecordDrainFailure(metrics.ReasonShutdownTimeout)
 			return ctrl.Result{}, nil
 		}
@@ -956,14 +972,14 @@ func (r *MachineReconciler) cordonSettleWait(m *v1alpha1.Machine) time.Duration 
 	return drainPollInterval - r.Clock.Since(m.Status.DrainStartTime.Time)
 }
 
-// shutdownTimedOut reports whether the Machine has been ShuttingDown longer than
+// shutdownTimedOut reports whether the Machine has been ShuttingDown for
 // ShutdownTimeout. A missing ShutdownStartTime is treated as not-yet-timed-out,
 // by the same half-written-status reasoning as bootTimedOut/drainTimedOut.
 func (r *MachineReconciler) shutdownTimedOut(m *v1alpha1.Machine) bool {
 	if m.Status.ShutdownStartTime == nil {
 		return false
 	}
-	return r.Clock.Since(m.Status.ShutdownStartTime.Time) > r.ShutdownTimeout
+	return r.Clock.Since(m.Status.ShutdownStartTime.Time) >= r.ShutdownTimeout
 }
 
 // drainPolicy resolves the drain budget and force flag for a Machine from its
@@ -991,14 +1007,13 @@ func poolDrainPolicy(pool *v1alpha1.NodePool) (time.Duration, bool) {
 	}
 	timeout := defaultDrainTimeout
 	if pool.Spec.Drain.TimeoutSeconds != nil {
-		timeout = time.Duration(*pool.Spec.Drain.TimeoutSeconds) * time.Second
+		timeout = max(minDrainTimeout, time.Duration(*pool.Spec.Drain.TimeoutSeconds)*time.Second)
 	}
 	return timeout, pool.Spec.Drain.Force
 }
 
 // conservativeDrainTimeout returns the shortest drain budget across pools: a
-// drain that cannot finish stops — uncordon, Failed — at the earliest point any
-// of them allows.
+// drain that cannot finish stops at the earliest point any of them allows.
 func conservativeDrainTimeout(pools []v1alpha1.NodePool) time.Duration {
 	shortest, _ := poolDrainPolicy(&pools[0])
 	for i := 1; i < len(pools); i++ {
@@ -1280,7 +1295,7 @@ func podsKeepingNodeOn(ctx context.Context, c client.Client, nodeName string) ([
 // workload (see isWorkload), or it is any unfinished pod — a DaemonSet or static
 // pod included — carrying do-not-disrupt, which the annotation's contract honors
 // on every pod. A drain never evicts the latter (they are not drainable), so such
-// a node stalls and times out into Failed rather than going down under the pod.
+// a node stalls its drain until the timeout rather than going down under the pod.
 func keepsNodeOn(pod *corev1.Pod) bool {
 	if isWorkload(pod) {
 		return true
@@ -1351,8 +1366,8 @@ func ownedByDaemonSet(pod *corev1.Pod) bool {
 
 // isDrainable reports whether a drain should evict the pod. It is the workload set
 // minus do-not-disrupt pods, which an unforced drain must not evict — so a node
-// carrying only a do-not-disrupt pod never empties and the drain times out into
-// Failed rather than disrupting the pod. force lifts the exemption: an operator who
+// carrying only a do-not-disrupt pod never empties and the drain times out
+// rather than disrupting the pod. force lifts the exemption: an operator who
 // sets drain.force has explicitly opted into evicting protected pods. A pod already
 // terminating has been evicted (or deleted) once; the drain just waits for it.
 func isDrainable(pod *corev1.Pod, force bool) bool {

@@ -39,8 +39,8 @@ const (
 	// ONP never starts its empty timer. On a Pod it protects that pod: the node it
 	// runs on is never auto-targeted for scale-down (the pod keeps the node
 	// non-empty), and a manual drain will not evict it unless drain.force is set —
-	// in which case the drain stalls and times out into Failed rather than
-	// disrupting the pod, the "never silently lose data" default. It mirrors
+	// otherwise the drain stalls until it times out and the Machine returns to
+	// Ready, the "never silently lose data" default. It mirrors
 	// Karpenter's karpenter.sh/do-not-disrupt.
 	AnnotationDoNotDisrupt = "onp.io/do-not-disrupt"
 
@@ -76,7 +76,7 @@ const (
 
 	// ConditionDrainSucceeded reports the outcome of the most recent drain. True
 	// means the node drained cleanly and is moving to ShuttingDown; False means
-	// the drain hit its timeout and the Machine was failed (the node is
-	// uncordoned), per the "stop, don't force" default.
+	// the drain stopped, at its timeout or on an always-on node, and the Machine
+	// is back in Ready, per the "stop, don't force" default.
 	ConditionDrainSucceeded = "DrainSucceeded"
 )

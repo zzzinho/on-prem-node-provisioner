@@ -12,7 +12,7 @@ ONP 는 꺼져 있는 on-prem 물리 노드를 필요할 때 Wake-on-LAN 으로 
 ## 주요 특징
 
 - **워크로드 기반 scale-up**: pending 파드의 nodeSelector·required node affinity·taint 허용·리소스 요청을 꺼진 노드의 모양과 맞춰 보고, 그 파드가 실제로 올라갈 수 있는 노드만 켭니다.
-- **안전한 scale-down**: 빈 노드를 cordon 하고 Eviction API 로 파드를 내립니다(PodDisruptionBudget 존중). 결과가 모호하면 전원을 끄지 않고 `Failed` 로 멈춥니다.
+- **안전한 scale-down**: 빈 노드를 cordon 하고 Eviction API 로 파드를 내립니다(PodDisruptionBudget 존중). drain 이 끝나지 않으면 전원을 끄지 않고 되돌리며, 꺼졌는지 확인하지 못하면 `Failed` 로 멈춥니다.
 - **선언적 CRD**: 정책은 `NodePool`, 물리 노드 하나는 `Machine` 으로 선언합니다. 상태 머신은 `Machine.status` 에 있어 컨트롤러가 재시작해도 이어서 동작합니다.
 - **교체 가능한 전원 제어**: 전원 켜기는 `PowerProvider` 인터페이스 뒤에 있습니다. 현재 구현은 Wake-on-LAN 하나입니다.
 
@@ -53,16 +53,19 @@ stateDiagram-v2
   Off --> Booting: wake (pending 파드 또는 onp.io/wake-now)
   Booting --> Ready: Node Ready
   Off --> Ready: Node 가 이미 Ready (adopt)
+  Off --> Failed: 전원 켜기가 계속 실패 / template 거절
   Booting --> Failed: boot timeout / template 거절
   Ready --> Draining: 빈 노드 (또는 onp.io/drain-now)
   Ready --> Off: 외부 요인으로 NotReady (node-loss grace 뒤)
   Draining --> ShuttingDown: 파드가 모두 내려감
-  Draining --> Failed: drain timeout (uncordon)
+  Draining --> Ready: drain timeout (uncordon)
   ShuttingDown --> Off: Node NotReady 확인
   ShuttingDown --> Failed: shutdown timeout
+  Failed --> Ready: 늦게라도 Node 가 Ready (shutdown timeout 제외)
+  Failed --> Off: onp.io/wake-now, 실패 뒤 Node NotReady (boot timeout, 전원 켜기 실패 제외)
 ```
 
-`Failed` 는 운영자가 원인을 확인하고 직접 풀어야 하는 상태입니다([트러블슈팅](#트러블슈팅) 참고).
+`Failed` 는 호스트가 켜졌는지 꺼졌는지 ONP 가 알 수 없거나, 켜졌지만 풀의 template 을 받지 않는다는 뜻입니다. Node 상태가 답을 주면 ONP 가 스스로 벗어나고, `onp.io/wake-now` 를 달면 어떤 이유로 실패했든 다시 깨웁니다. `Machine.status` 를 손으로 고칠 일은 없습니다([트러블슈팅](#트러블슈팅) 참고).
 
 ### Scale-up
 
@@ -211,7 +214,7 @@ kubectl annotate machine worker-1 onp.io/drain-now=true   # drain 후 끄기
 
 ### 운영 폴리시
 
-ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과가 모호하면 `Failed` 로 멈추고, 파괴적인 동작은 명시적으로 켜야 합니다.
+ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드가 꺼졌는지 모호하면 `Failed` 로 멈추고, 파괴적인 동작은 명시적으로 켜야 합니다.
 
 | 설정 | 위치 | 동작 |
 |---|---|---|
@@ -221,7 +224,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과�
 | `disruption.consolidateAfter` | NodePool | 노드가 이만큼 계속 비어 있어야 끕니다. **`consolidationPolicy` 와 함께 설정하지 않으면 자동 scale-down 을 하지 않습니다.** 타이머는 Node 가 Ready 이고 Machine 이 Ready 가 된 지 2분이 지난 뒤에 시작합니다(깨운 이유가 된 파드가 붙을 시간). Go duration 형식(`90s`, `1h30m`, `1.5h`, `0`)만 받습니다. `5 minutes`·`1d`·음수는 거부합니다. |
 | `disruption.maxConcurrent` | NodePool | 풀에서 동시에 drain 하는 노드 수. 기본 1. |
 | `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | 풀의 wake / power-off 결정 사이 최소 간격. `consolidateAfter` 와 같은 duration 형식입니다. |
-| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고 uncordon 한 뒤 `Failed`. 기본 300. **20 이상만 받습니다**: drain 은 cordon 뒤 10초를 기다린 다음 10초마다 확인하므로, 그보다 짧으면 빈 노드도 `Failed` 가 될 수 있습니다. 실제 evict 가 있으니 그보다 넉넉히 주세요. |
+| `drain.timeoutSeconds` | NodePool | drain 이 이 안에 끝나지 않으면 멈추고, ONP 가 건 cordon 을 푼 뒤 `Ready` 로 되돌립니다(`DrainTimeout` Event). 기본 300. **20 이상만 받습니다**: drain 은 cordon 뒤 10초를 기다린 다음 10초마다 확인하므로, 그보다 짧으면 빈 노드도 끄지 못합니다. 검증이 없던 버전에서 저장된 20 미만의 값은 20 으로 봅니다. 실제 evict 가 있으니 그보다 넉넉히 주세요. |
 | `drain.force` | NodePool | `true` 면 `onp.io/do-not-disrupt` 파드도 evict 합니다. PDB 는 그래도 존중합니다. 기본 `false`. |
 | `nodeRetention` | NodePool | `Delete` 면 ONP 가 끈 노드의 Node 객체를 지우고, 다음 부팅에 kubelet 이 다시 등록합니다. 외부 요인으로 꺼진 노드, `Failed`, 운영자가 cordon·do-not-disrupt·always-on 을 표시한 Node 는 지우지 않습니다. 손으로 단 Node 라벨은 함께 사라지니 `template.labels`·`Machine.spec.labels` 에 적어 두세요. 기본 `Retain`. |
 | `template.labels` / `template.taints` | NodePool | 깨운 Node 가 Ready 가 될 때 적용합니다. `Machine.spec.labels` 가 같은 키를 덮어씁니다. `onp.io/always-on` 은 적용하지 않습니다. taint 는 key 가 비지 않아야 하고 effect 는 `NoSchedule`·`PreferNoSchedule`·`NoExecute` 중 하나여야 합니다. |
@@ -245,8 +248,8 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 결과�
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | 이미지 경로. tag 가 비면 차트의 `appVersion`. |
 | `controller.bootTimeout` | `10m` | 깨운 노드가 이 안에 Ready 가 안 되면 `Failed`. 그 사이 wake 를 다시 보냅니다. 노드가 늦게라도 올라올 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. |
 | `controller.powerOnRetryTimeout` | `30m` | 전원 켜기 요청 자체가 이만큼 계속 실패하면(wol-agent 다운, 토큰 불일치 등) `Failed` 로 옮깁니다. 그 전까지는 15초마다 다시 시도합니다. 마지막 요청이 실제로 닿았을 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. 0 이하이면 컨트롤러가 시작하지 않습니다. |
-| `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. |
-| `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. |
+| `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. Node 가 Ready 인 동안은 다시 끄지 않고 사람을 기다립니다. 이 실패 뒤에 Node 가 NotReady 로 바뀌면 `Off` 로 옮기고, pending 파드가 있으면 다시 켭니다. |
+| `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 합니다. `ShutdownTimeout`·`TemplateRejected` 로 `Failed` 가 된 뒤에 NotReady 로 바뀐 노드도 같습니다. |
 | `controller.replicas` / `controller.leaderElect` | `1` / `false` | 여러 replica 를 쓰려면 `leaderElect: true` 도 켜야 합니다. |
 | `wolAgent.auth.enabled` | `true` | 컨트롤러와 wol-agent 사이 bearer token 인증. 차트가 토큰 Secret 을 만들고 업그레이드 때도 유지합니다. |
 | `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값을 지정하세요. |
@@ -284,6 +287,16 @@ Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 를 따로 적용
 
 규칙을 어기는 NodePool·Machine 을 한 줄씩 보여 주고, 있으면 1 로 끝납니다. 스크립트와 CRD 의 판정이 같은지 CI 가 검사합니다. 참고로 `5 minutes` 처럼 Go 가 읽지 못하는 duration 이 저장된 NodePool 은 이 검증과 무관하게 컨트롤러가 NodePool 목록 전체를 읽지 못하게 만들므로, 이미 있다면 먼저 고쳐야 합니다.
 
+#### `Failed` 가 종착 상태이던 버전(0.8.6 이하)에서 올릴 때
+
+이미 `Failed` 인 Machine 도 새 규칙을 따릅니다. drain timeout 으로 멈춘 Machine 은 `Ready` 로 돌아가고, 깨우기에 실패했지만 지금 Node 가 Ready 인 Machine 도 `Ready` 가 됩니다.
+
+`Failed` 인 Machine 에 `onp.io/wake-now` 가 남아 있으면 올린 직후 그 Machine 을 깨웁니다. 원하지 않으면 올리기 전에 찾아서 어노테이션을 지웁니다(`kubectl annotate machine <이름> onp.io/wake-now-`).
+
+```bash
+kubectl get machines -o json | jq -r '.items[] | select(.status.state == "Failed" and .metadata.annotations["onp.io/wake-now"] == "true") | .metadata.name'
+```
+
 ## 관측성
 
 컨트롤러는 `:8080/metrics` 로 Prometheus 메트릭을 노출합니다.
@@ -305,7 +318,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
 
 주요 Event reason: `ScaleUp`, `ScaleUpBlocked`, `Waking`, `PowerOnFailed`, `PowerOnTimeout`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `DrainRefused`, `PoweringOff`, `PowerOffSkipped`, `PowerOffFailed`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`, `NodeDeleteFailed`, `CapacityDrift`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `InvalidSelector`. 풀 크기가 바뀔 때 나는 정보성 `Membership` 만 뺐습니다. 이 목록이 코드와 맞는지는 `scripts/check-event-reasons.sh` 로 확인합니다.
 
-컨트롤러가 다시 확인할 때마다 같은 조건을 찾는 Event(`PowerOnFailed`, `ScaleUpBlocked`, `ScaleDownBlocked`, `NodeRetained`, `NodeDeleteFailed`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`)는 처음과 메시지가 바뀔 때 곧바로 나고, 조건이 이어지는 동안에는 5분마다 다시 납니다. 그래서 Event 의 count 는 시도 횟수가 아닙니다. 시도 횟수는 로그와 `onp_power_on_total{result="error"}` 로 봅니다. kube-apiserver 의 `--event-ttl` 이 5분보다 짧은 클러스터에서는 다시 나기 직전에 그 Event 가 잠깐 사라질 수 있습니다.
+컨트롤러가 다시 확인할 때마다 같은 조건을 찾는 Event(`PowerOnFailed`, `ScaleUpBlocked`, `ScaleDownBlocked`, `NodeRetained`, `NodeDeleteFailed`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `Failed` 뒤의 `TemplateRejected`)는 처음과 메시지가 바뀔 때 곧바로 나고, 조건이 이어지는 동안에는 5분마다 다시 납니다. 그래서 Event 의 count 는 시도 횟수가 아닙니다. 시도 횟수는 로그와 `onp_power_on_total{result="error"}` 로 봅니다. kube-apiserver 의 `--event-ttl` 이 5분보다 짧은 클러스터에서는 다시 나기 직전에 그 Event 가 잠깐 사라질 수 있습니다.
 
 ## 트러블슈팅
 
@@ -325,13 +338,24 @@ kubectl get events --field-selector involvedObject.kind=Machine
   - `disruption.consolidationPolicy: WhenEmpty` 와 `consolidateAfter` 가 둘 다 설정돼 있는지 확인합니다.
   - `minNodes`, `onp.io/always-on`, `onp.io/do-not-disrupt`, `cooldown.scaleDown` 이 막고 있을 수 있습니다. `ScaleDownBlocked` Event 에 이유가 나옵니다.
 - **shutdown-agent 가 뜨지 않음**: 노드에 `onp.io/managed=true` 가 있는지, 네임스페이스가 privileged 파드를 허용하는지 확인합니다.
-- **Machine 이 `Failed`**: Event 로 원인(`BootTimeout`, `DrainTimeout`, `ShutdownTimeout` 등)을 확인하고 해결한 뒤, 노드의 실제 상태에 맞게 status 를 직접 옮깁니다. 예를 들어 drain timeout 으로 멈췄고 노드가 살아 있다면:
+- **Machine 이 `Failed`**: `kubectl describe machine <이름>` 의 `Ready` condition 에서 reason 을 보고 원인을 고칩니다. status 는 손으로 고치지 않습니다.
+
+  | reason | ONP 가 스스로 하는 일 | 확인할 것 |
+  |---|---|---|
+  | `BootTimeout`, `PowerOnTimeout` | Node 가 늦게라도 Ready 가 되면(손으로 켠 경우 포함) `Ready` 로 옮깁니다. 계속 꺼져 있으면 `Failed` 에 남고, 스스로 다시 깨우지 않습니다. | 위 "노드가 깨어나지 않음" |
+  | `TemplateRejected` | 1분마다 template 을 다시 적용하고, 받아들여지면 `Ready` 로 옮깁니다. Node 가 꺼지면 `Off` 로 옮깁니다. | Event 메시지에 나온 `template.labels`·`template.taints`·`Machine.spec.labels` 값 |
+  | `ShutdownTimeout` | Node 가 이 실패 뒤에 NotReady 로 바뀌면 `Off` 로 옮깁니다. 그 밖에는 기다립니다. 켜진 채 네트워크만 끊긴 노드일 수 있기 때문입니다. | shutdown-agent 가 그 노드에 떠 있는지, 호스트가 실제로 켜져 있는지 |
+
+  원인을 고쳤으면 어느 reason 이든 `onp.io/wake-now` 로 다시 깨웁니다. Node 가 Ready 면 그대로 `Ready` 로 편입하고, 아니면 전원을 켭니다. ONP 가 건 cordon 은 `Ready` 가 될 때 풀고, 운영자가 건 cordon 은 그대로 둡니다.
 
   ```bash
-  kubectl patch machine worker-1 --subresource=status --type merge -p '{"status":{"state":"Ready"}}'
+  kubectl annotate machine worker-1 onp.io/wake-now=true
   ```
 
-  `BootTimeout`·`PowerOnTimeout` 으로 `Failed` 가 된 Machine 은 `bootTimeout` 동안만 `maxNodes` 자리를 잡습니다. 그 뒤에 노드가 올라오면(손으로 켠 경우 포함) 그 사이 깨운 다른 Machine 과 합쳐 `maxNodes` 를 넘을 수 있고, ONP 는 `Failed` Machine 의 노드를 끄지 않습니다. 손으로 켜기 전에 풀에 켜진 노드 수를 확인합니다.
+  `Failed` 인 Machine 에 단 `onp.io/drain-now` 는 `DrainRefused` Event 를 남기고 지웁니다.
+
+  `BootTimeout`·`PowerOnTimeout` 으로 `Failed` 가 된 Machine 은 `bootTimeout` 동안만 `maxNodes` 자리를 잡습니다. 그 뒤에 노드가 올라오면(손으로 켠 경우 포함) 그 사이 깨운 다른 Machine 과 합쳐 `maxNodes` 를 넘을 수 있고, ONP 는 상한을 넘겼다는 이유로 노드를 끄지 않습니다. 손으로 켜거나 `wake-now` 를 달기 전에 풀에 켜진 노드 수를 확인합니다.
+- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸습니다. PodDisruptionBudget 이나 `onp.io/do-not-disrupt` 파드가 막는지 확인합니다. 그 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않습니다.
 
 - **업그레이드 뒤 새 CRD 필드가 보이지 않음**: [업그레이드](#업그레이드) 참고. `kubectl explain` 결과가 낡았다면 `~/.kube/cache` 를 지우고 다시 확인합니다.
 
@@ -348,7 +372,7 @@ ONP 가 하지 않는 것:
 현재 한계:
 
 - 전원 켜기는 Wake-on-LAN 만 구현돼 있습니다. IPMI·Redfish 는 `PowerProvider` 인터페이스 자리만 있고 구현이 없습니다. 전원 끄기는 항상 shutdown-agent 를 거칩니다.
-- `Failed` 에서 자동으로 재시도하지 않습니다.
+- 깨우기에 실패한 Machine 을 자동으로 다시 깨우지 않습니다. 늦게라도 Node 가 Ready 가 되지 않으면 `onp.io/wake-now` 로 다시 깨웁니다.
 - WoL 은 응답이 없는 프로토콜이라, 노드가 켜지지 않은 이유(패킷 미도달, BIOS 설정, 부팅 실패)를 ONP 가 구분하지 못합니다.
 
 ## 프로젝트 상태

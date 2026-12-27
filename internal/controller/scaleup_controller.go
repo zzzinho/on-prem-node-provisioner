@@ -619,8 +619,8 @@ func (r *ScaleUpReconciler) poolAtCap(ctx context.Context, reader client.Reader,
 }
 
 // countsAgainstCap reports whether a member takes a maxNodes slot: it is active
-// (isActive), or it is Failed while its Node is still up — a drain that timed out
-// leaves the node uncordoned and serving, a power-off that never landed leaves it
+// (isActive), or it is Failed while its Node is still up — a template the Node
+// refuses keeps it out of service, a power-off that never landed leaves it
 // running — so it is a powered-on node the cap must see. A Failed Machine whose
 // last power-on may yet bring its node up also counts until that boot would have
 // timed out (failedWakeHolding).
@@ -737,7 +737,7 @@ func failingWakes(members []v1alpha1.Machine) []string {
 
 // isActive reports whether a Machine counts against its pool's maxNodes cap: it
 // is powered on or transitioning while on (Ready, Booting, Draining,
-// ShuttingDown), or it is Off but already triggered to wake.
+// ShuttingDown), or it is Off or Failed but already triggered to wake.
 func isActive(m *v1alpha1.Machine) bool {
 	switch m.Status.State {
 	case v1alpha1.MachineStateReady,
@@ -745,7 +745,7 @@ func isActive(m *v1alpha1.Machine) bool {
 		v1alpha1.MachineStateDraining,
 		v1alpha1.MachineStateShuttingDown:
 		return true
-	case v1alpha1.MachineStateOff:
+	case v1alpha1.MachineStateOff, v1alpha1.MachineStateFailed:
 		return wakeRequested(m)
 	default:
 		return false
@@ -781,19 +781,19 @@ func memBytes(m *v1alpha1.Machine) *resource.Quantity {
 }
 
 // isWaking reports whether a Machine already has a wake in progress that will
-// satisfy a pending pod: it is Booting, or it is Off with the wake-now trigger
-// already set (the MachineReconciler has not yet advanced it to Booting).
+// satisfy a pending pod: it is Booting, or it is Off or Failed with the wake-now
+// trigger already set (the MachineReconciler has not yet advanced it to Booting).
 func isWaking(m *v1alpha1.Machine) bool {
 	if m.Status.State == v1alpha1.MachineStateBooting {
 		return true
 	}
-	if m.Status.State != v1alpha1.MachineStateOff || !wakeRequested(m) {
+	if (m.Status.State != v1alpha1.MachineStateOff && m.Status.State != v1alpha1.MachineStateFailed) || !wakeRequested(m) {
 		return false
 	}
 	// A wake whose last power-on failed is not in flight: the controller keeps
 	// retrying it, but the pod may be served by another Machine meanwhile.
-	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionPowerOnSucceeded)
-	return c == nil || c.Status != metav1.ConditionFalse
+	_, failing := powerOnFailingSince(m)
+	return !failing
 }
 
 // isScaleUpCandidate reports whether a Pod needs a node woken for it: it is

@@ -166,8 +166,8 @@ type MachineStatus struct {
 	// +optional
 	ShutdownStartTime *metav1.Time `json:"shutdownStartTime,omitempty"`
 
-	// NotReadySince is when the controller first observed a Ready Machine's backing
-	// Node go NotReady without ONP having initiated a drain — an external power-off
+	// NotReadySince is when the controller first observed the Node of a Ready or
+	// Failed Machine go NotReady with no power-off to confirm — an external power-off
 	// or node loss. It anchors a grace window: only if the Node stays NotReady for
 	// that whole window does the Machine fall back to Off (whence scale-up can wake
 	// it again), so a brief kubelet blip does not flap the Machine. It is cleared

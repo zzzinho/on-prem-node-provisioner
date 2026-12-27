@@ -3,17 +3,20 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
@@ -162,19 +165,18 @@ func drainEvents(rec *record.FakeRecorder) []string {
 }
 
 func eventWith(events []string, parts ...string) bool {
+	return countEvents(events, parts...) > 0
+}
+
+// countEvents counts the Events that contain every one of parts.
+func countEvents(events []string, parts ...string) int {
+	n := 0
 	for _, e := range events {
-		all := true
-		for _, p := range parts {
-			if !strings.Contains(e, p) {
-				all = false
-				break
-			}
-		}
-		if all {
-			return true
+		if !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(e, p) }) {
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // wakingMachine is an Off pool member already asked to wake, as scale-up leaves it.
@@ -497,6 +499,78 @@ func TestPowerOnTimeoutHoldsSlotForBootTimeout(t *testing.T) {
 			t.Error("idle woken while failing's node is up, want maxNodes=1 kept")
 		}
 	})
+}
+
+// TestFailingMachineHoldsSlotAtEveryWrite: another pod may be reconciled between any
+// two writes that fail a Machine, or after one of them is refused. The pool is capped
+// at one, and the other Machine must stay off at each of those moments.
+func TestFailingMachineHoldsSlotAtEveryWrite(t *testing.T) {
+	t.Parallel()
+
+	const label = "example.com/tier"
+	powerOnExpired := func(t *testing.T, f *capFixture) {
+		f.reconcileMachine(t, "failing")
+		f.clock.Step(30 * time.Minute)
+	}
+	tests := []struct {
+		name   string
+		node   *corev1.Node
+		before func(*testing.T, *capFixture)
+	}{
+		{name: "the power-on retry timeout runs out", node: notReadyNode("failing"), before: powerOnExpired},
+		{name: "a node taken as it is refuses the template", node: readyNode("failing"), before: func(*testing.T, *capFixture) {}},
+	}
+	const none, status, removal = "no write", "the status", "the removal of wake-now"
+	for _, tt := range tests {
+		for _, refused := range []string{none, status, removal} {
+			t.Run(tt.name+", "+refused+" refused", func(t *testing.T) {
+				t.Parallel()
+				pool := gpuPoolWithGuards(int32Ptr(1), nil, nil)
+				pool.Spec.Template.Labels = map[string]string{label: "gpu"}
+				// idle is the smaller one, so scale-up prefers it the moment the slot is free.
+				f := newCapFixture(t, pool, pendingPod("1", "1Gi", true), wakingMachine("failing"), tt.node.DeepCopy(),
+					scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "2", "4Gi", v1alpha1.MachineStateOff), notReadyNode("idle"))
+				tt.before(t, f)
+				writes := map[string]int{}
+				busy := func(write string) error {
+					if writes[write]++; write == refused && writes[write] == 1 {
+						return errors.New("the API server is busy")
+					}
+					return nil
+				}
+				f.machines.Client = interceptor.NewClient(f.cl.(client.WithWatch), interceptor.Funcs{
+					SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+						defer f.reconcilePod(t)
+						if err := busy(status); err != nil {
+							return err
+						}
+						return c.SubResource(sub).Update(ctx, obj, opts...)
+					},
+					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+						defer f.reconcilePod(t)
+						if n, ok := obj.(*corev1.Node); ok && n.Labels[label] != "" {
+							return apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Node").GroupKind(), n.Name, nil)
+						}
+						if m, ok := obj.(*v1alpha1.Machine); ok && !wakeRequested(m) {
+							if err := busy(removal); err != nil {
+								return err
+							}
+						}
+						return c.Patch(ctx, obj, p, opts...)
+					},
+				})
+				f.reconcileMachine(t, "failing")
+				f.reconcileMachine(t, "failing")
+				f.reconcilePod(t)
+				if writes[status] == 0 || writes[removal] == 0 {
+					t.Fatalf("writes = %v, want the failure written and wake-now removed", writes)
+				}
+				if wokenMachines(t, f.cl)["idle"] {
+					t.Error("idle woken while failing is on its way to Failed, want maxNodes=1 kept")
+				}
+			})
+		}
+	}
 }
 
 // TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot: the agent comes back one
