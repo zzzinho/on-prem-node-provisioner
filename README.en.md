@@ -355,6 +355,10 @@ helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string imag
 
 `onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
 
+Helm values that changed in this version:
+
+- `wolAgent.listenAddr` is gone. If you set it, remove it and use only `wolAgent.port`.
+
 If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
 
 ```bash

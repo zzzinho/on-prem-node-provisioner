@@ -355,6 +355,10 @@ helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string imag
 
 `onp-values.yaml` 은 1에서 저장한 값입니다. `helm uninstall` 은 옛 CRD 와 객체를 남깁니다. `namespace.create: true` 로 설치했다면 `helm uninstall` 이 네임스페이스와 그 안의 Secret 까지 지우므로 먼저 백업합니다.
 
+이 버전에서 바뀐 Helm 값:
+
+- `wolAgent.listenAddr` 는 없어졌습니다. 지정했다면 지우고 `wolAgent.port` 만 씁니다.
+
 2에서 켜지 못한 노드에 ONP 의 cordon 이 남아 있으면, 옛 ONP 를 지운 뒤 표시의 이름을 바꿉니다. 새 ONP 가 깨울 때 cordon 을 풉니다.
 
 ```bash
