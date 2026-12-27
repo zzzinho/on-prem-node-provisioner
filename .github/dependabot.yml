@@ -1,0 +1,33 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/", "/test/crdvalidation"]
+    schedule:
+      interval: weekly
+    groups:
+      # These must move together: controller-runtime is built against one
+      # Kubernetes minor version.
+      kubernetes:
+        patterns: ["k8s.io/*", "sigs.k8s.io/controller-runtime", "sigs.k8s.io/controller-tools"]
+      go:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+    ignore:
+      # A new Go minor goes together with the go directive in go.mod, by hand.
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

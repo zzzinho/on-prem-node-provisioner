@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs these jobs before it publishes anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,9 +15,9 @@ jobs:
     name: Go
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -60,9 +62,48 @@ jobs:
     name: Helm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Lint chart
         run: helm lint charts/onp
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: govulncheck
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+          cd test/crdvalidation && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test ./...
+
+  images:
+    name: Images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # shutdown-agent runs apk in its arm64 stage, which needs emulation.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build all images without pushing
+        run: make docker-check PLATFORM=linux/amd64,linux/arm64
+
+      # A successful build does not prove the architecture: an ARG default in the
+      # Dockerfile once put amd64 binaries in the arm64 images.
+      - name: arm64 image holds an arm64 binary
+        run: |
+          docker buildx build --platform linux/arm64 --build-arg BIN=onp-controller \
+            --output type=local,dest="$RUNNER_TEMP/arm64" .
+          file "$RUNNER_TEMP/arm64/app" | tee /dev/stderr | grep -q 'ARM aarch64'

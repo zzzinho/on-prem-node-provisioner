@@ -40,6 +40,8 @@ go test -race ./...
 helm lint charts/onp
 ```
 
+CI 는 이 밖에 `govulncheck` 를 돌리고, 이미지 셋이 linux/amd64 와 linux/arm64 로 빌드되는지 확인합니다(올리지 않습니다). 로컬에서는 `make docker-check` 로 확인합니다.
+
 ## 생성물
 
 API 타입(`api/v1alpha1/*_types.go`)이나 RBAC 마커(`// +kubebuilder:rbac:`)를 바꿨다면 생성물을 다시 만들어 같은 커밋에 넣습니다.
@@ -75,6 +77,25 @@ make manifests  # config/crd/bases, charts/onp/crds, config/rbac/role.yaml
 문서를 고치면 한국어판과 영어판을 함께 고칩니다. 한쪽 언어가 어려우면 PR 에 적어 주세요.
 
 실하드웨어가 필요한 검증(WoL wake, 전원 차단)은 [`docs/e2e/`](docs/e2e/README.md) 의 시나리오를 참고하세요. 실하드웨어 검증이 없어도 PR 을 올릴 수 있습니다. 단위 테스트로 확인한 범위를 본문에 적어 주세요.
+
+## 릴리스
+
+메인테이너가 하는 절차입니다.
+
+1. `charts/onp/Chart.yaml` 의 `version` 과 `appVersion` 을 같은 새 버전으로 올리는 PR 을 만들어 `main` 에 머지합니다.
+2. 머지된 커밋에 `v<버전>` 태그를 만들어 push 합니다.
+
+   ```bash
+   git switch main && git pull
+   git tag v1.2.3
+   git push origin v1.2.3
+   ```
+
+3. [`release.yml`](.github/workflows/release.yml) 이 태그를 확인하고 CI 를 돌린 뒤, 이미지 셋을 `ghcr.io/zzzinho/<이름>:<버전>` 에, 차트를 `oci://ghcr.io/zzzinho/charts/onp` 에 올리고 GitHub Release 를 만듭니다. 태그가 차트 버전과 다르거나 태그 커밋이 `main` 에 없으면 아무것도 올리지 않고 실패합니다.
+
+중간에 실패하면 Actions 화면에서 실패한 job 을 다시 실행합니다. 이미 올라간 이미지와 차트는 건너뛰고 덮어쓰지 않습니다. 코드를 고쳐야 한다면 태그를 옮기지 말고 새 버전을 냅니다.
+
+**패키지를 처음 올린 뒤**에는 공개로 바꿔야 합니다. GHCR 패키지는 처음에 비공개라서 다른 사람이 받을 수 없습니다. `onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, `charts/onp` 네 패키지의 Package settings 에서 Change visibility 로 Public 을 고릅니다. 공개로 바꾼 패키지는 다시 비공개로 돌릴 수 없습니다([GitHub 문서](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
 
 ## 보안 문제
 
