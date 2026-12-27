@@ -14,7 +14,7 @@ A cloud autoscaler creates and deletes VMs. ONP controls only the power of physi
 ## Features
 
 - **Workload-driven scale-up.** ONP compares the nodeSelector, required node affinity, taint tolerations, and resource requests of pending Pods with what it knows about each powered-off node. It wakes only a node that the Pod can actually run on.
-- **Safe scale-down.** ONP cordons an empty node and removes Pods through the Eviction API, which respects PodDisruptionBudgets. If the drain does not finish, ONP returns the node to service instead of powering it off. If ONP cannot confirm that the node went down, it stops in `Failed`.
+- **Safe scale-down.** ONP cordons and powers off only an empty node, and stops if a Pod arrives in the meantime. A drain that an operator requests removes Pods through the Eviction API, which respects PodDisruptionBudgets. If the drain does not finish, ONP returns the node to service instead of powering it off. If ONP cannot confirm that the node went down, it stops in `Failed`.
 - **Declarative CRDs.** You declare policy in a `NodePool` and each physical node in a `Machine`. The state machine lives in `Machine.status`, so the controller resumes where it left off after a restart.
 - **Replaceable power control.** Power-on sits behind the `PowerProvider` interface. Wake-on-LAN is the only implementation today.
 
@@ -60,7 +60,7 @@ stateDiagram-v2
   Ready --> Draining: empty node (or onp.io/drain-now)
   Ready --> Off: NotReady for a reason outside ONP (after the node-loss grace)
   Draining --> ShuttingDown: all Pods are gone
-  Draining --> Ready: drain timeout (uncordon)
+  Draining --> Ready: drain timeout, or a Pod arrived during automatic scale-down (uncordon)
   ShuttingDown --> Off: Node confirmed NotReady
   ShuttingDown --> Failed: shutdown timeout
   Failed --> Ready: Node becomes Ready late (except after shutdown timeout)
@@ -84,8 +84,10 @@ So a Pod may not land on the node that was woken for it. If the node has been Re
 
 1. When a `Ready` node has no Pods other than DaemonSet and static Pods, the controller checks that it stays empty for `consolidateAfter`. A node that became Ready less than 2 minutes ago and a Machine whose Node is NotReady are not candidates.
 2. The controller checks `minNodes`, `maxConcurrent`, `cooldown.scaleDown`, and `onp.io/do-not-disrupt`.
-3. It cordons the node and removes the remaining Pods through the Eviction API (`Draining`).
+3. It cordons the node (`Draining`) and checks 10 seconds later that the node is still empty. If a Pod arrived before the cordon took effect, ONP does not evict it. ONP removes the cordon that it placed and returns the Machine to `Ready` (`ScaleDownAborted` Event).
 4. It moves the Machine to `ShuttingDown`, and the shutdown-agent powers off the host. When the Node becomes NotReady, the Machine is `Off`.
+
+To power off a node that runs Pods, set `onp.io/drain-now=true` on the Machine. Only this drain removes Pods, through the Eviction API. Unless `drain.force` is set, it does not evict Pods with `onp.io/do-not-disrupt` or Pods without a controller (Pods that nothing creates again, such as one made with `kubectl run`). It does evict Pods with an `emptyDir` volume, and the data in that volume is lost. If you set the annotation while an automatic scale-down is in progress, the drain is yours from then on.
 
 For the detailed design and failure modes, see [`docs/DESIGN.en.md`](docs/DESIGN.en.md).
 
@@ -214,6 +216,8 @@ kubectl annotate machine worker-1 onp.io/wake-now=true    # wake
 kubectl annotate machine worker-1 onp.io/drain-now=true   # drain, then power off
 ```
 
+The `demo` Pod above has no controller, so a drain does not evict it. Delete it before you try the power-off.
+
 ## Configuration
 
 ### Operating policy
@@ -229,11 +233,11 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `disruption.maxConcurrent` | NodePool | Number of nodes in the pool that ONP drains at the same time. Default 1. |
 | `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | Minimum interval between wake / power-off decisions in the pool. Uses the same duration format as `consolidateAfter`. |
 | `drain.timeoutSeconds` | NodePool | If a drain does not finish within this time, ONP stops it, removes the cordon that ONP placed, and returns the Machine to `Ready` (`DrainTimeout` Event). Default 300. **Must be at least 20.** A drain waits 10 seconds after the cordon and then checks every 10 seconds, so with a shorter timeout ONP could not power off even an empty node. A value below 20 that was stored by a version without validation is treated as 20. Real evictions take time, so set a larger value. |
-| `drain.force` | NodePool | If `true`, ONP also evicts Pods with `onp.io/do-not-disrupt`. It still respects PDBs. Default `false`. |
+| `drain.force` | NodePool | If `true`, a drain started with `onp.io/drain-now=true` also evicts Pods with `onp.io/do-not-disrupt` and Pods without a controller. Nothing creates a Pod without a controller again. ONP still respects PDBs. Automatic scale-down evicts no Pods, whatever this value is. Default `false`. |
 | `nodeRetention` | NodePool | If `Delete`, ONP deletes the Node object of a node that it powered off, and the kubelet registers it again on the next boot. ONP does not delete the Node of a node that went down for a reason outside ONP, of a `Failed` Machine, or of a node that a cluster operator marked with a cordon, do-not-disrupt, or always-on. Node labels that you added by hand are deleted with the Node, so declare them in `template.labels` or `Machine.spec.labels`. Default `Retain`. |
 | `template.labels` / `template.taints` | NodePool | Applied when a woken Node becomes Ready. `Machine.spec.labels` overrides the same key. ONP does not apply `onp.io/always-on`. A taint needs a non-empty key and an effect of `NoSchedule`, `PreferNoSchedule`, or `NoExecute`. |
 | `onp.io/always-on=true` | Node label | Excludes the node from scale-down. The controller and the wol-agent are placed on it. |
-| `onp.io/do-not-disrupt=true` | Node / Pod annotation | On a Node, it excludes the node from automatic scale-down. On a Pod, ONP treats the Pod's node as not empty, and a manual drain does not remove the Pod either (unless `force` is set). |
+| `onp.io/do-not-disrupt=true` | Node / Pod annotation | On a Node, it excludes the node from automatic scale-down. On a Pod, ONP treats the Pod's node as not empty, and a manual drain does not remove the Pod either (unless `force` is set). The same applies to a Pod without a controller, even without this annotation. |
 
 ### Machine input validation
 
@@ -278,6 +282,13 @@ Helm does not update the CRDs in `crds/` during `helm upgrade`. It installs them
 
 If you deploy with Argo CD, it syncs `crds/` too, so you do not apply the CRDs separately. The CRDs carry `argocd.argoproj.io/sync-options: Prune=false`, so Argo CD does not prune them even if you switch to a revision without the CRD files. (Deleting the CRDs would delete every Machine and NodePool.)
 
+#### Upgrading from 0.9.0 or earlier: Pods that a drain evicts
+
+- Automatic scale-down does not evict Pods. Up to 0.9.0, ONP evicted a Pod that arrived after ONP chose an empty node and before the cordon took effect, and then powered off the node. Now ONP records a `ScaleDownAborted` Event and returns the Machine to `Ready`.
+- Unless `drain.force` is set, a manual drain does not evict Pods without a controller either. A node with such a Pod stays on, and the Machine returns to `Ready` after the drain timeout. To power off the node as before, delete the Pod first or set `drain.force: true`.
+- A Machine that is `Draining` at the moment of the upgrade has no record of who started the drain. If its node has Pods, ONP does not evict them and returns the Machine to `Ready`. If it was a manual drain, set `onp.io/drain-now=true` again.
+- 0.9.0 used `onp.io/drain-now=true` for automatic scale-down too. The new version reads this value on a Machine that is still `Ready` as a request from an operator. 0.9.0 normally acts on it at once. If the controller was stopped, look for the value with `kubectl get machines -o yaml` and remove it before the upgrade.
+
 #### Upgrading from 0.8.6 or earlier: input validation
 
 From 0.9.0, the CRD schemas validate the values in the configuration table and the "Machine input validation" table above, and `kubectl apply` rejects a value that breaks a rule. Applying the new CRDs does not change or delete objects that are already stored. However, how the API server validates an update to an object that breaks a rule depends on the Kubernetes version. (The controller updates the annotations of Machines and the status of both resources.)
@@ -320,7 +331,7 @@ kubectl describe machine worker-1
 kubectl get events --field-selector involvedObject.kind=Machine
 ```
 
-Main Event reasons: `ScaleUp`, `ScaleUpBlocked`, `ScaleUpFutile`, `NoFittingMachine`, `Waking`, `PowerOnFailed`, `PowerOnTimeout`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `DrainRefused`, `PoweringOff`, `PowerOffSkipped`, `PowerOffFailed`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`, `NodeDeleteFailed`, `CapacityDrift`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `InvalidSelector`. The list leaves out only `Membership`, an informational Event that is sent when the size of a pool changes. `scripts/check-event-reasons.sh` checks this list against the code.
+Main Event reasons: `ScaleUp`, `ScaleUpBlocked`, `ScaleUpFutile`, `NoFittingMachine`, `Waking`, `PowerOnFailed`, `PowerOnTimeout`, `Adopted`, `Ready`, `Uncordoned`, `ScaleDown`, `ScaleDownBlocked`, `ScaleDownAborted`, `Draining`, `DrainSucceeded`, `DrainTimeout`, `DrainRefused`, `PoweringOff`, `PowerOffSkipped`, `PowerOffFailed`, `PoweredOff`, `NodeLost`, `BootTimeout`, `TemplateRejected`, `ShutdownTimeout`, `NodeDeleted`, `NodeRetained`, `NodeDeleteFailed`, `CapacityDrift`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, `InvalidSelector`. The list leaves out only `Membership`, an informational Event that is sent when the size of a pool changes. `scripts/check-event-reasons.sh` checks this list against the code.
 
 Some Events report a condition that the controller finds again on every check (`PowerOnFailed`, `ScaleUpBlocked`, `ScaleUpFutile`, `NoFittingMachine`, `ScaleDownBlocked`, `NodeRetained`, `NodeDeleteFailed`, `DuplicateNode`, `PoolConflict`, `ReservedLabel`, and `TemplateRejected` after `Failed`). The controller sends such an Event immediately the first time and whenever its message changes, and then every 5 minutes while the condition lasts. The count of an Event is therefore not the number of attempts. For the number of attempts, use the logs and `onp_power_on_total{result="error"}`. On a cluster where the kube-apiserver's `--event-ttl` is shorter than 5 minutes, the Event may disappear briefly before it is sent again.
 
@@ -345,6 +356,7 @@ Some Events report a condition that the controller finds again on every check (`
 - **Automatic scale-down does not happen**
   - Check that `disruption.consolidationPolicy: WhenEmpty` and `consolidateAfter` are both set.
   - If `minNodes` or `maxConcurrent` blocks it, the `ScaleDownBlocked` Event gives the reason. `onp.io/always-on`, `onp.io/do-not-disrupt`, and `cooldown.scaleDown` block it without an Event.
+  - If a Pod arrives on a node that ONP is about to power off, ONP records a `ScaleDownAborted` Event and returns the Machine to `Ready`. This is not a failure, so `onp_drain_failure_total` does not count it. ONP powers off the node after it has been empty for `consolidateAfter` again.
 - **The shutdown-agent does not run**: check that the node has `onp.io/managed=true` and that the namespace allows privileged Pods.
 - **A Machine is `Failed`**: find the reason in the `Ready` condition in `kubectl describe machine <name>`, and fix the cause. Do not edit the status by hand.
 
@@ -363,7 +375,7 @@ Some Events report a condition that the controller finds again on every check (`
   If you set `onp.io/drain-now` on a `Failed` Machine, ONP records a `DrainRefused` Event and removes the annotation.
 
   A Machine that moved to `Failed` with `BootTimeout` or `PowerOnTimeout` keeps its `maxNodes` slot only for `bootTimeout`. If the node comes up after that, even because you powered it on by hand, it and other Machines woken in the meantime can exceed `maxNodes` together. ONP never powers off a node merely because the pool is over the limit. Check how many nodes in the pool are on before you power on a node by hand or set `wake-now`.
-- **You see a `DrainTimeout` Event**: the drain did not finish within `drain.timeoutSeconds`, so ONP did not power off the node and returned the Machine to `Ready`. Check whether a PodDisruptionBudget or a Pod with `onp.io/do-not-disrupt` blocks the drain. Automatic scale-down does not choose this node again while that Pod remains.
+- **You see a `DrainTimeout` Event**: the drain did not finish within `drain.timeoutSeconds`, so ONP did not power off the node and returned the Machine to `Ready`. The messages of the Event and of the `DrainSucceeded` condition list up to three Pods that remained on the node, each with a reason: no controller, `onp.io/do-not-disrupt`, still terminating, or eviction not granted (check the PodDisruptionBudget). For the first two, delete the Pod or use `drain.force`. Automatic scale-down does not choose this node again while a Pod remains.
 
 - **New CRD fields do not appear after an upgrade**: see [Upgrading](#upgrading). If the output of `kubectl explain` is out of date, delete `~/.kube/cache` and check again.
 

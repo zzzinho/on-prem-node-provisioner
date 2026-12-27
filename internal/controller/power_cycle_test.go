@@ -86,6 +86,7 @@ func newCycle(t *testing.T, volume bool, work func(context.Context, client.Clien
 	pool := whenEmptyPool("edge", &after)
 	pool.Spec.NodeRetention = v1alpha1.NodeRetentionDelete
 	pod := pendingPod("1", "1Gi", true)
+	pod.OwnerReferences = normalPod("p", cycleNode).OwnerReferences
 	objs := []client.Object{pool, scaleMachine(cycleNode, sdLabels, "4", "8Gi", v1alpha1.MachineStateOff), daemonSetPod("agent", "100m"), pod}
 	if volume {
 		pod.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{

@@ -4,7 +4,7 @@
 
 ## 기능
 
-`NodePool.spec.drain.force` 가 true 면 `MachineReconciler` 의 drain 이 `onp.io/do-not-disrupt` 파드도 evict 대상에 포함한다. evict 는 항상 Eviction API 를 거치므로 PodDisruptionBudget 은 그대로 적용된다(직접 Pod delete 아님).
+`NodePool.spec.drain.force` 가 true 면 `MachineReconciler` 의 수동 drain(`onp.io/drain-now=true`)이 `onp.io/do-not-disrupt` 파드와 컨트롤러가 없는 파드도 evict 대상에 포함한다. evict 는 항상 Eviction API 를 거치므로 PodDisruptionBudget 은 그대로 적용된다(직접 Pod delete 아님).
 
 ## 목적
 
