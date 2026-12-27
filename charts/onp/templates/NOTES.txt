@@ -31,11 +31,15 @@ Images:
    empty. Leave consolidateAfter out until you have seen the node come back by
    Wake-on-LAN.
 
-3) Try it: power a node off and on again, and follow it.
+3) Try it. Power a node off. ONP evicts its pods first, and their emptyDir data
+   is lost:
 
      kubectl annotate machine <name> onp.zzzinho.github.io/drain-now=true
-     kubectl annotate machine <name> onp.zzzinho.github.io/wake-now=true
      kubectl get machines -w
+
+   Only after the Machine is Off, wake it again:
+
+     kubectl annotate machine <name> onp.zzzinho.github.io/wake-now=true
      kubectl describe machine <name>
 
 Upgrading: `helm upgrade` does NOT update the CRDs. Apply those of the new chart

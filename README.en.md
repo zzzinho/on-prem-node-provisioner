@@ -105,7 +105,7 @@ For the detailed design and failure modes, see [`docs/DESIGN.en.md`](docs/DESIGN
 ## Quick start
 
 > [!WARNING]
-> ONP also powers off nodes that it did not power on. When you create a `Machine` for a node with the label `onp.zzzinho.github.io/managed=true`, ONP manages the node even if it was already on. If its pool has automatic scale-down and the node is empty, ONP powers it off. A node that runs only DaemonSet Pods and static Pods counts as empty.
+> ONP also powers off nodes that it did not power on. When you create a `Machine` for a node, ONP manages the node even if it was already on. If its pool has automatic scale-down and the node is empty, ONP powers it off. A node that runs only DaemonSet Pods and static Pods counts as empty.
 >
 > If WoL does not work, a person has to power the node on again. So the steps below start with automatic scale-down off (`consolidateAfter` is not set). You turn it on after you see the node come back through WoL.
 
@@ -118,14 +118,29 @@ ip -br link                          # NIC names and MAC addresses
 sudo ethtool <nic> | grep Wake-on    # must show "Wake-on: g". If not: sudo ethtool -s <nic> wol g
 ```
 
-Empty the node, power it off, and send the packet from an always-on node. [`wol-probe`](cmd/wol-probe/main.go) sends one magic packet with the same code as the wol-agent. Clone the repository, build `wol-probe`, and copy it to the always-on node. You can also use the `wakeonlan` package of your distribution.
+[`wol-probe`](cmd/wol-probe/main.go) sends one magic packet with the same code as the wol-agent. Build it with Go and copy it to the always-on node. You can also use the `wakeonlan` package of your distribution.
 
 ```bash
+git clone https://github.com/zzzinho/on-prem-node-provisioner.git && cd on-prem-node-provisioner
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/wol-probe   # for the architecture of the always-on node
+```
 
+Empty the node. `kubectl drain` fails if a Pod uses `emptyDir` or has no controller. Deal with those Pods first, and go on only after the drain succeeds.
+
+```bash
 kubectl drain worker-1 --ignore-daemonsets
-ssh worker-1 sudo systemctl poweroff
+```
 
+Power off the node. Wait until the Node is `NotReady` and the machine is really off. A packet that arrives during the shutdown can be lost, and the Node still shows `Ready` for about a minute after the power is off.
+
+```bash
+ssh worker-1 sudo systemctl poweroff
+kubectl get node worker-1 -w         # until it is NotReady
+```
+
+Send the packet from the always-on node. When the Node changes from `NotReady` to `Ready`, remove the cordon.
+
+```bash
 ./wol-probe aa:bb:cc:dd:ee:ff        # on the always-on node
 kubectl get node worker-1 -w         # until it is Ready
 kubectl uncordon worker-1
@@ -215,9 +230,10 @@ kubectl get nodepools,machines   # the Machine of a node that is on soon becomes
 
 ### 5. Power the node off and on
 
-Power off the node. ONP evicts the Pods on the node first. The `emptyDir` data of those Pods is lost.
+Power off the node. ONP evicts the Pods on the node first. The `emptyDir` data of those Pods is lost. The shutdown-agent does the power-off, so first check that it is Running on worker-1.
 
 ```bash
+kubectl -n onp-system get pods -o wide --field-selector spec.nodeName=worker-1
 kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true
 kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
 ```

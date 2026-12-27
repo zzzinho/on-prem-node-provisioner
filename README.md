@@ -105,7 +105,7 @@ fit 판단은 시뮬레이션이고 실제 배치는 kube-scheduler 가 합니�
 ## 빠른 시작
 
 > [!WARNING]
-> ONP 는 자기가 켜지 않은 노드도 끕니다. `onp.zzzinho.github.io/managed=true` 라벨을 단 노드의 `Machine` 을 만들면, 이미 켜져 있던 노드도 관리 대상이 됩니다. 자동 scale-down 을 켠 풀에서 그 노드가 비어 있으면 전원을 끕니다. DaemonSet 파드와 static 파드만 있는 노드도 빈 노드입니다.
+> ONP 는 자기가 켜지 않은 노드도 끕니다. 노드의 `Machine` 을 만들면, 이미 켜져 있던 노드도 관리 대상이 됩니다. 자동 scale-down 을 켠 풀에서 그 노드가 비어 있으면 전원을 끕니다. DaemonSet 파드와 static 파드만 있는 노드도 빈 노드입니다.
 >
 > WoL 이 동작하지 않으면 꺼진 노드는 사람이 켜야 합니다. 그래서 아래 순서는 자동 scale-down 을 끈 채(`consolidateAfter` 를 비움) 시작하고, 노드가 WoL 로 다시 켜지는 것을 본 뒤에 켭니다.
 
@@ -118,14 +118,29 @@ ip -br link                          # NIC 이름과 MAC
 sudo ethtool <nic> | grep Wake-on    # "Wake-on: g" 여야 합니다. 아니면 sudo ethtool -s <nic> wol g
 ```
 
-노드를 비우고 끈 뒤, 항상 켜진 노드에서 패킷을 보냅니다. [`wol-probe`](cmd/wol-probe/main.go) 는 wol-agent 와 같은 코드로 매직 패킷 하나를 보냅니다. 저장소를 받아 빌드하고 항상 켜진 노드로 복사합니다. 배포판의 `wakeonlan` 패키지로 보내도 됩니다.
+[`wol-probe`](cmd/wol-probe/main.go) 는 wol-agent 와 같은 코드로 매직 패킷 하나를 보냅니다. Go 로 빌드해 항상 켜진 노드로 복사합니다. 배포판의 `wakeonlan` 패키지로 보내도 됩니다.
 
 ```bash
+git clone https://github.com/zzzinho/on-prem-node-provisioner.git && cd on-prem-node-provisioner
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/wol-probe   # 항상 켜진 노드의 아키텍처로 빌드
+```
 
+노드를 비웁니다. `emptyDir` 을 쓰거나 컨트롤러가 없는 파드가 있으면 `kubectl drain` 이 실패합니다. 그 파드를 먼저 정리하고, drain 이 성공한 뒤에만 다음으로 갑니다.
+
+```bash
 kubectl drain worker-1 --ignore-daemonsets
-ssh worker-1 sudo systemctl poweroff
+```
 
+노드를 끄고, Node 가 `NotReady` 가 되고 기기의 전원이 실제로 꺼질 때까지 기다립니다. 꺼지는 중에 보낸 패킷은 버려질 수 있고, Node 는 꺼진 뒤에도 1분쯤 `Ready` 로 보입니다.
+
+```bash
+ssh worker-1 sudo systemctl poweroff
+kubectl get node worker-1 -w         # NotReady 가 될 때까지
+```
+
+항상 켜진 노드에서 패킷을 보냅니다. Node 가 `NotReady` 에서 `Ready` 로 바뀌면 cordon 을 풉니다.
+
+```bash
 ./wol-probe aa:bb:cc:dd:ee:ff        # 항상 켜진 노드에서
 kubectl get node worker-1 -w         # Ready 가 될 때까지
 kubectl uncordon worker-1
@@ -215,9 +230,10 @@ kubectl get nodepools,machines   # 켜져 있는 노드의 Machine 은 곧 Ready
 
 ### 5. 끄고 켜 보기
 
-노드를 끕니다. ONP 는 그 노드의 파드를 evict 한 뒤 전원을 끕니다. 파드의 `emptyDir` 데이터는 사라집니다.
+노드를 끕니다. ONP 는 그 노드의 파드를 evict 한 뒤 전원을 끕니다. 파드의 `emptyDir` 데이터는 사라집니다. 전원을 끄는 것은 shutdown-agent 이므로, 먼저 worker-1 에서 Running 인지 봅니다.
 
 ```bash
+kubectl -n onp-system get pods -o wide --field-selector spec.nodeName=worker-1
 kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true
 kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
 ```
