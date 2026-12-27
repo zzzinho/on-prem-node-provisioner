@@ -21,9 +21,10 @@ ARG BIN
 RUN test -n "${BIN}" || (echo "BIN build-arg is required (e.g. --build-arg BIN=onp-controller)" >&2; exit 1)
 
 # Static, reproducible binary: no CGO, stripped, no absolute build paths.
-# TARGETOS/TARGETARCH are provided by buildx; default to linux/amd64 otherwise.
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# TARGETOS/TARGETARCH come from buildx --platform. Give them no default here: a
+# default replaces the buildx value and puts an amd64 binary in the arm64 image.
+ARG TARGETOS
+ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${BIN}
 
