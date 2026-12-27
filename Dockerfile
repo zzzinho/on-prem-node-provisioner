@@ -34,7 +34,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # privileged) — nsenter into PID 1 needs it. Build with:
 #   --target runtime-privileged --build-arg BIN=onp-shutdown-agent
 FROM alpine:3.25 AS runtime-privileged
-RUN apk add --no-cache util-linux
+# The base tag lags Alpine's package fixes, so upgrade its packages as well.
+RUN apk upgrade --no-cache && apk add --no-cache util-linux
 COPY --from=build /out/app /app
 ENTRYPOINT ["/app"]
 
