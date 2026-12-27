@@ -27,6 +27,8 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/component-helpers/resource"
@@ -126,9 +128,11 @@ func isHardTaint(t *corev1.Taint) bool {
 // fitsResources returns an empty string if every requested resource fits within
 // allocatable, otherwise a reason naming the first offending resource. A resource
 // the node does not advertise reads as a zero quantity and therefore fails (e.g.
-// a GPU request against a node with no GPUs).
+// a GPU request against a node with no GPUs). "First" is by name, so the same
+// misfit always gives the same reason and a repeat of its Event can be held back.
 func fitsResources(requests, allocatable corev1.ResourceList) string {
-	for name, req := range requests {
+	for _, name := range slices.Sorted(maps.Keys(requests)) {
+		req := requests[name]
 		avail := allocatable[name] // absent -> zero-valued Quantity
 		if req.Cmp(avail) > 0 {
 			return fmt.Sprintf("insufficient %s: requests %s > allocatable %s", name, req.String(), avail.String())

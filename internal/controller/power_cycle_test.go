@@ -61,6 +61,7 @@ type cycle struct {
 	hostOn      bool // a power-on started a boot that no power-off has ended
 	poweringOff bool // the Machine was ShuttingDown at the last look
 	work        func(context.Context, client.Client) error
+	refuses     bool // the scheduler places no pod, for a reason the fit does not model
 	workAt      time.Time
 	states      []v1alpha1.MachineState
 	drainingAt  time.Time
@@ -272,6 +273,9 @@ func (c *cycle) hostDown(ctx context.Context) error {
 // schedule binds a pending pod to a Ready, schedulable Node, and starts the
 // pod's work.
 func (c *cycle) schedule(ctx context.Context) error {
+	if c.refuses {
+		return nil
+	}
 	var n corev1.Node
 	if err := c.raw.Get(ctx, types.NamespacedName{Name: cycleNode}, &n); err != nil || !isNodeReady(&n) || n.Spec.Unschedulable {
 		return client.IgnoreNotFound(err)

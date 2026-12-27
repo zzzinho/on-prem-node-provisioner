@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,8 +47,8 @@ const noFitRequeue = 60 * time.Second
 // would power the node off before that pod binds.
 //
 // ponytail: a fixed window. A pod blocked for longer by something fit does not
-// model wakes the next Machine after it; the fit-fidelity work (pod volumes, real
-// Node labels and taints) is the upgrade path.
+// model counts as a futile wake after it (see podWake), a slow device plugin
+// included.
 const readySettle = 2 * time.Minute
 
 // minCooldownRequeue floors the requeue we compute from a pool's cooldown
@@ -61,6 +63,18 @@ const reasonScaleUp = "ScaleUp"
 // reasonScaleUpBlocked is the Event reason emitted on a Pod when the only
 // fitting Off Machine sits in a pool already at its maxNodes cap.
 const reasonScaleUpBlocked = "ScaleUpBlocked"
+
+// reasonNoFittingMachine is the Event reason emitted on a Pod that no Machine can
+// be woken for, with the reason per Machine.
+const reasonNoFittingMachine = "NoFittingMachine"
+
+// maxReportedMachines bounds how many Machines a NoFittingMachine Event names.
+const maxReportedMachines = 5
+
+// bootTaints are taints a cluster component puts on a node that is down and takes
+// off again once the node has booted, so they do not keep a pod off it. The Cilium
+// operator sets this one wherever no Cilium agent is running.
+var bootTaints = []string{"node.cilium.io/agent-not-ready"}
 
 // ScaleUpReconciler reacts to unschedulable pending Pods by waking a powered-off
 // Machine that could host them. It does selection only: it sets the
@@ -87,8 +101,10 @@ type ScaleUpReconciler struct {
 	// have landed can take to come up. See failedWakeHoldUntil.
 	BootTimeout time.Duration
 
-	// repeats sends ScaleUpBlocked, which a blocked pod gets on every re-check.
+	// repeats sends the Events a waiting pod gets on every re-check.
 	repeats repeatedEvents
+	// wakes remembers what became of the wakes each pending pod waited for.
+	wakes podWakes
 }
 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
@@ -107,17 +123,25 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	var pod corev1.Pod
 	if err := r.Get(ctx, req.NamespacedName, &pod); err != nil {
-		// Not found means the Pod was deleted between enqueue and now.
+		if apierrors.IsNotFound(err) {
+			// Deleted between enqueue and now.
+			r.wakes.forget(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !pod.DeletionTimestamp.IsZero() {
-		// Being deleted; it will not need a node.
+	if !pod.DeletionTimestamp.IsZero() || !awaitsNode(&pod) {
+		// Being deleted, bound or no longer Pending: it will not need a node.
+		r.wakes.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 	if !isScaleUpCandidate(&pod) {
-		// State changed since the predicate admitted it (bound, scheduled, no
-		// longer Pending). Nothing to do.
-		return ctrl.Result{}, nil
+		// The scheduler reports something else for now, such as an error of its own.
+		// Its wakes are still remembered, so look again until it needs no node.
+		return ctrl.Result{RequeueAfter: noFitRequeue}, nil
+	}
+	wake := r.wakes.of(&pod)
+	if r.Clock.Now().Before(wake.holdUntil) {
+		return r.holdFutileWake(&pod, wake), nil
 	}
 
 	var pools v1alpha1.NodePoolList
@@ -128,11 +152,10 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	volumeAffinities, err := podVolumeAffinities(ctx, r.APIReader, &pod)
+	volumesAllow, err := podVolumePredicate(ctx, r.APIReader, &pod)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	onVolumeNode := scheduler.VolumeNodeAffinity(volumeAffinities)
 
 	// Walk every pool's members, fit-checking each against a synthetic Node that
 	// describes how the Machine will look once Ready. We track, across all pools:
@@ -151,6 +174,8 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// coolingUntil is the soonest a cooling-down pool's interval lifts, so the
 		// pod can be requeued exactly then rather than on the slow noFit cadence.
 		coolingUntil time.Time
+		// notWoken says, per Machine, why it cannot be woken for this pod.
+		notWoken = map[string]string{}
 	)
 	for i := range pools.Items {
 		pool := &pools.Items[i]
@@ -194,23 +219,22 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				// snapshot stands in, through the same rules as a real Node.
 				real, bound = standInNode(m, bound)
 			}
-			node := nodeForMachine(m, pool, real, bound)
-			if !scheduler.Fit(&pod, node, onVolumeNode).Fits {
-				continue
+			fit := scheduler.Fit(&pod, nodeForMachine(m, pool, real, bound), volumesAllow)
+			futile, err := r.futileWake(ctx, wake, m, fit.Fits && real != nil && isNodeReady(real))
+			if err != nil {
+				return ctrl.Result{}, err
 			}
-			if isWaking(m) || settleRemaining(m, r.Clock.Now()) > 0 {
+			if futile {
+				wake.startHold(m.Name, r.Clock.Now())
+				return r.holdFutileWake(&pod, wake), nil
+			}
+			if fit.Fits && (isWaking(m) || settleRemaining(m, r.Clock.Now()) > 0) {
 				wakeInFlight = true
+				wake.await(m.Name)
 				continue
 			}
-			// Only an Off Machine not yet asked to wake is a candidate; one whose
-			// power-on keeps failing already carries the request.
-			if m.Status.State != v1alpha1.MachineStateOff || wakeRequested(m) {
-				continue
-			}
-			// A Machine in more than one pool has no single policy to wake it under
-			// (whose maxNodes, whose template?); hold it until the overlap is fixed.
-			if memberships[m.Name] > 1 {
-				logger.V(1).Info("skip machine matching several pools", "machine", m.Name)
+			if reason := whyNotWakeable(m, fit, memberships[m.Name]); reason != "" {
+				notWoken[m.Name] = reason
 				continue
 			}
 			// A fitting Off member, but the pool's guards may forbid waking it.
@@ -291,11 +315,49 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{RequeueAfter: maxedRecheck}, nil
 	}
 
-	// Nothing in any pool can host this pod right now. Re-check on a slower cadence
-	// so a Machine added or relabelled later is reconsidered; no per-reconcile
-	// Warning to avoid an Event storm.
+	// Nothing in any pool can host this pod right now. Say why, and re-check on a
+	// slower cadence so a Machine added or relabelled later is reconsidered.
+	if len(notWoken) > 0 {
+		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, corev1.EventTypeNormal, reasonNoFittingMachine, noFitMessage(notWoken))
+	}
 	logger.V(1).Info("no fitting off machine for pod", "pod", req.NamespacedName)
 	return ctrl.Result{RequeueAfter: noFitRequeue}, nil
+}
+
+// whyNotWakeable says why a Machine cannot be woken for a pod, or "" when only its
+// pool's guards are left to ask. pools is how many NodePools select it.
+func whyNotWakeable(m *v1alpha1.Machine, fit scheduler.Result, pools int) string {
+	switch {
+	case m.Status.State == v1alpha1.MachineStateFailed:
+		return "it is Failed"
+	case m.Status.State != v1alpha1.MachineStateOff:
+		// Not the state itself: the message would change four times per power cycle.
+		return "it is already on"
+	case !fit.Fits:
+		return fit.Reason
+	case wakeRequested(m):
+		return "its power-on keeps failing"
+	case pools > 1:
+		// No single policy to wake it under: whose maxNodes, whose template?
+		return "more than one NodePool selects it"
+	}
+	return ""
+}
+
+// noFitMessage is the NoFittingMachine message for the given reasons by Machine
+// name. Machines are named in sorted order, so the message stays the same while
+// the reasons do and a repeat is held back (repeatedEvents).
+func noFitMessage(reasons map[string]string) string {
+	names := slices.Sorted(maps.Keys(reasons))
+	var parts []string
+	for _, name := range names[:min(len(names), maxReportedMachines)] {
+		parts = append(parts, fmt.Sprintf("%s: %s", name, reasons[name]))
+	}
+	msg := "no Machine to wake for this pod: " + strings.Join(parts, "; ")
+	if rest := len(names) - maxReportedMachines; rest > 0 {
+		msg += fmt.Sprintf("; and %d more", rest)
+	}
+	return msg
 }
 
 // freshWakeHold re-reads the candidate's pool and members through APIReader and
@@ -509,11 +571,12 @@ func backingNode(ctx context.Context, c client.Client, nodeName string) (*corev1
 
 // persistentTaints returns the taints that will still be on the node once it
 // boots: everything but the node.kubernetes.io/* lifecycle taints the node
-// controller sets while a node is NotReady, unreachable or cordoned.
+// controller sets while a node is NotReady, unreachable or cordoned, and the
+// bootTaints.
 func persistentTaints(taints []corev1.Taint) []corev1.Taint {
 	var kept []corev1.Taint
 	for _, t := range taints {
-		if strings.HasPrefix(t.Key, "node.kubernetes.io/") {
+		if strings.HasPrefix(t.Key, "node.kubernetes.io/") || slices.Contains(bootTaints, t.Key) {
 			continue
 		}
 		kept = append(kept, t)
@@ -538,12 +601,12 @@ func smallestCandidate(candidates []wakeCandidate) wakeCandidate {
 	return candidates[0]
 }
 
-// podVolumeAffinities returns the required node affinity of every
-// PersistentVolume bound to a claim the pod mounts (persistentVolumeClaim and
-// generic ephemeral volumes). An unbound or missing claim adds nothing: a
-// WaitForFirstConsumer volume is provisioned where the pod lands, and a pod
-// waiting on a claim that does not exist yet is not waiting on a node.
-func podVolumeAffinities(ctx context.Context, reader client.Reader, pod *corev1.Pod) ([]*corev1.NodeSelector, error) {
+// podVolumePredicate returns the fit rule of the claims the pod mounts
+// (persistentVolumeClaim and generic ephemeral volumes): the node must satisfy the
+// required node affinity of every PersistentVolume bound to one. No node fits while
+// a claim does not exist: the pod is not waiting on a node. An unbound claim adds
+// nothing, since a WaitForFirstConsumer volume is provisioned where the pod lands.
+func podVolumePredicate(ctx context.Context, reader client.Reader, pod *corev1.Pod) (scheduler.Predicate, error) {
 	var required []*corev1.NodeSelector
 	for _, vol := range pod.Spec.Volumes {
 		var claim string
@@ -558,7 +621,8 @@ func podVolumeAffinities(ctx context.Context, reader client.Reader, pod *corev1.
 		var pvc corev1.PersistentVolumeClaim
 		if err := reader.Get(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: claim}, &pvc); err != nil {
 			if apierrors.IsNotFound(err) {
-				continue
+				reason := fmt.Sprintf("PersistentVolumeClaim %q does not exist", claim)
+				return func(*corev1.Pod, *corev1.Node) string { return reason }, nil
 			}
 			return nil, fmt.Errorf("get claim %s/%s: %w", pod.Namespace, claim, err)
 		}
@@ -576,7 +640,7 @@ func podVolumeAffinities(ctx context.Context, reader client.Reader, pod *corev1.
 			required = append(required, pv.Spec.NodeAffinity.Required)
 		}
 	}
-	return required, nil
+	return scheduler.VolumeNodeAffinity(required), nil
 }
 
 // poolMemberships counts, per Machine name, how many of pools select it.
@@ -796,11 +860,15 @@ func isWaking(m *v1alpha1.Machine) bool {
 	return !failing
 }
 
-// isScaleUpCandidate reports whether a Pod needs a node woken for it: it is
-// unbound, Pending, and the scheduler marked it PodScheduled=False with reason
-// Unschedulable.
+// awaitsNode reports whether a Pod is still to be placed: unbound and Pending.
+func awaitsNode(pod *corev1.Pod) bool {
+	return pod.Spec.NodeName == "" && pod.Status.Phase == corev1.PodPending
+}
+
+// isScaleUpCandidate reports whether a Pod needs a node woken for it: it awaits a
+// node, and the scheduler marked it PodScheduled=False with reason Unschedulable.
 func isScaleUpCandidate(pod *corev1.Pod) bool {
-	if pod.Spec.NodeName != "" || pod.Status.Phase != corev1.PodPending {
+	if !awaitsNode(pod) {
 		return false
 	}
 	for _, c := range pod.Status.Conditions {
