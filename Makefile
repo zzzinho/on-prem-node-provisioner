@@ -16,14 +16,22 @@ RBAC_DIR := config/rbac
 # appVersion (charts/onp/Chart.yaml) so a chart release and its images move
 # together. Override either: make docker-push REGISTRY=... TAG=...
 REGISTRY ?= ghcr.io/zzzinho
-TAG ?= 0.9.0
+TAG ?= $(shell sed -n 's/^appVersion: *"\{0,1\}\([^" ]*\).*/\1/p' charts/onp/Chart.yaml)
 PLATFORM ?= linux/amd64
+# Images the docker-* targets act on, and extra buildx flags for them.
+IMAGES ?= onp-controller onp-wol-agent onp-shutdown-agent
+BUILD_FLAGS ?=
 
-# Per-image buildx flags. shutdown-agent needs the alpine runtime-privileged
-# stage for nsenter; the other two take the default distroless stage.
+# shutdown-agent needs the alpine runtime-privileged stage for nsenter; the
+# other two take the default distroless stage.
+TARGET_onp-shutdown-agent := --target runtime-privileged
+
+# One buildx command per image. The blank line ends each recipe line.
 define BUILDX
-docker buildx build --platform $(PLATFORM) --build-arg BIN=$(1) $(2) -t $(REGISTRY)/$(1):$(TAG)
+docker buildx build --platform $(PLATFORM) --build-arg BIN=$(1) $(TARGET_$(1)) $(BUILD_FLAGS) -t $(REGISTRY)/$(1):$(TAG) $(2) .
+
 endef
+BUILD_IMAGES = $(foreach image,$(IMAGES),$(call BUILDX,$(image),$(1)))
 
 .PHONY: generate
 generate: ## Generate DeepCopy methods (zz_generated.deepcopy.go).
@@ -55,12 +63,12 @@ vet: ## Run go vet.
 
 .PHONY: docker-build
 docker-build: ## Build all three images locally (buildx --load).
-	$(call BUILDX,onp-controller,) --load .
-	$(call BUILDX,onp-wol-agent,) --load .
-	$(call BUILDX,onp-shutdown-agent,--target runtime-privileged) --load .
+	$(call BUILD_IMAGES,--load)
+
+.PHONY: docker-check
+docker-check: ## Check that all three images build; keep and push nothing.
+	$(call BUILD_IMAGES,--output type=cacheonly)
 
 .PHONY: docker-push
 docker-push: ## Build and push all three images (buildx --push).
-	$(call BUILDX,onp-controller,) --push .
-	$(call BUILDX,onp-wol-agent,) --push .
-	$(call BUILDX,onp-shutdown-agent,--target runtime-privileged) --push .
+	$(call BUILD_IMAGES,--push)
