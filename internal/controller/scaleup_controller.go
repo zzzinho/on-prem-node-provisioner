@@ -176,8 +176,8 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		coolingUntil time.Time
 		// notWoken says, per Machine, why it cannot be woken for this pod.
 		notWoken = map[string]string{}
-		// futile says one of them is held back after a futile wake (see podWake).
-		futile bool
+		// futile has the ones held back after a futile wake (see podWake).
+		futile = map[string]bool{}
 	)
 	for i := range pools.Items {
 		pool := &pools.Items[i]
@@ -227,7 +227,7 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				return ctrl.Result{}, err
 			}
 			if now.Before(held) {
-				futile = true
+				futile[m.Name] = true
 				recheck = min(recheck, held.Sub(now))
 				notWoken[m.Name] = "not waking it again until " + held.UTC().Format(time.RFC3339)
 				continue
@@ -322,11 +322,11 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// slower cadence so a Machine added or relabelled later is reconsidered.
 	if len(notWoken) > 0 {
 		eventtype, reason, message := corev1.EventTypeNormal, reasonNoFittingMachine, "no Machine to wake for this pod"
-		if futile {
+		if len(futile) > 0 {
 			eventtype, reason = corev1.EventTypeWarning, reasonScaleUpFutile
 			message += ", which was not scheduled on a node that was up and free for it (see its FailedScheduling Event)"
 		}
-		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, eventtype, reason, message+": "+perMachine(notWoken))
+		r.repeats.Event(r.Recorder, r.Clock.Now(), &pod, eventtype, reason, message+": "+perMachine(notWoken, futile))
 	}
 	logger.V(1).Info("no fitting off machine for pod", "pod", req.NamespacedName)
 	return ctrl.Result{RequeueAfter: recheck}, nil
@@ -338,8 +338,12 @@ func whyNotWakeable(m *v1alpha1.Machine, fit scheduler.Result, pools int) string
 	switch {
 	case m.Status.State == v1alpha1.MachineStateFailed:
 		return "it is Failed"
+	case m.Status.State == "":
+		return "ONP has not taken it over yet, see its Events"
+	case m.Status.State == v1alpha1.MachineStateShuttingDown:
+		return "it is being powered off"
 	case m.Status.State != v1alpha1.MachineStateOff:
-		// Not the state itself: the message would change four times per power cycle.
+		// Not which state: each change of the message sends another Event.
 		return "it is already on"
 	case !fit.Fits:
 		return fit.Reason
@@ -353,10 +357,19 @@ func whyNotWakeable(m *v1alpha1.Machine, fit scheduler.Result, pools int) string
 }
 
 // perMachine renders what is to be said of each Machine, by name, for an Event on a
-// pod. Machines are named in sorted order, so the message stays the same while what is
-// said does and a repeat is held back (repeatedEvents).
-func perMachine(notes map[string]string) string {
-	names := slices.Sorted(maps.Keys(notes))
+// pod. The Machines in first come before the others, so the cut at maxReportedMachines
+// spares them. Each group is named in sorted order, so the message stays the same while
+// what is said does and a repeat is held back (repeatedEvents).
+func perMachine(notes map[string]string, first map[string]bool) string {
+	names := slices.SortedFunc(maps.Keys(notes), func(a, b string) int {
+		if first[a] != first[b] {
+			if first[a] {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	var parts []string
 	for _, name := range names[:min(len(names), maxReportedMachines)] {
 		parts = append(parts, fmt.Sprintf("%s: %s", name, notes[name]))

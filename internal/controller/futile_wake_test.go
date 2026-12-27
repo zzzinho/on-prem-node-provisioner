@@ -622,14 +622,18 @@ func TestFutileWakeHoldsEveryPodThatWaited(t *testing.T) {
 }
 
 // TestScaleUpFutileEvent: a pod whose last Machines to try are held back is told until
-// when, and what keeps it off the other ones, once per eventRepeatInterval. It is looked
-// at again as soon as any pod no Machine can be woken for, or as the first hold ends.
+// when, before what keeps it off the other ones, once per eventRepeatInterval. It is
+// looked at again as soon as any pod no Machine can be woken for, or as the first hold
+// ends.
 func TestScaleUpFutileEvent(t *testing.T) {
 	t.Parallel()
 
 	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
-	s := newWakeStory(t, scaleMachine("b", gpu, "8", "8Gi", stOff),
-		scaleMachine("broken", gpu, "8", "8Gi", stFailed), scaleMachine("small", gpu, "2", "8Gi", stOff))
+	others := []client.Object{scaleMachine("b", gpu, "8", "8Gi", stOff)}
+	for _, broken := range []string{"a1", "a2", "a3", "a4"} {
+		others = append(others, scaleMachine(broken, gpu, "8", "8Gi", stFailed))
+	}
+	s := newWakeStory(t, others...)
 	start := s.clock.Now()
 	s.comesUp("a")
 	s.pass(2 * time.Minute)
@@ -640,7 +644,7 @@ func TestScaleUpFutileEvent(t *testing.T) {
 		"(see its FailedScheduling Event): " +
 		"a: not waking it again until " + start.Add(62*time.Minute).Format(time.RFC3339) +
 		"; b: not waking it again until " + start.Add(64*time.Minute).Format(time.RFC3339) +
-		"; broken: it is Failed; small: insufficient cpu: requests 3 > allocatable 2"}
+		"; a1: it is Failed; a2: it is Failed; a3: it is Failed; and 1 more"}
 	if got := drainEvents(s.podRec); !slices.Equal(got, want) {
 		t.Errorf("Events:\n got %q\nwant %q", got, want)
 	}
@@ -725,6 +729,15 @@ func TestNoFittingMachineEvent(t *testing.T) {
 				scaleMachine("roomy", gpu, "8", "8Gi", stReady),
 			},
 			want: []string{head + "full: it is already on; roomy: it is already on"},
+		},
+		{
+			name: "a Machine on its way down, or that ONP has not taken over yet, is not called on",
+			pod:  pendingPod("6", "1Gi", true),
+			objs: []client.Object{
+				scaleMachine("leaving", gpu, "8", "8Gi", stShuttingDown),
+				scaleMachine("new", gpu, "8", "8Gi", ""),
+			},
+			want: []string{head + "leaving: it is being powered off; new: ONP has not taken it over yet, see its Events"},
 		},
 		{
 			name: "a claim that does not exist is the reason",
