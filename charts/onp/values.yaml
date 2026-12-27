@@ -50,9 +50,9 @@ controller:
 
 wolAgent:
   name: onp-wol-agent
-  # Address the agent binds inside its (host) network namespace.
-  listenAddr: ":9119"
-  # Port the Service exposes and the controller dials.
+  # The one port of the wol-agent: it listens on it (on the host network, so the
+  # port must be free on the always-on nodes), and the Service and the
+  # controller use the same number.
   port: 9119
   logLevel: info
   # Shared bearer-token auth on /wake. The agent runs hostNetwork, so
