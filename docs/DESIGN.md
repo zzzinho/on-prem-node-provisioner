@@ -1,5 +1,7 @@
 # ONP — On-Prem Node Provisioner
 
+[English](DESIGN.en.md)
+
 > 한 줄 요약: Pending 파드의 요구사항을 보고, 적합한 on-prem 물리 노드를 Wake-on-LAN으로 깨우고, 비면 안전하게 drain 후 전원을 끄는 Kubernetes 컨트롤러. 전원 제어는 pluggable.
 
 상태: Draft
@@ -94,7 +96,7 @@ Phase 1에서 의도적으로 다루지 않는 항목 — IPMI/Redfish provider 
 - **멀티 클러스터, 멀티 테넌시.**
   **이유**: 단일 클러스터 단일 컨트롤러를 가정한다. 여러 클러스터에 걸친 노드 풀 공유는 권한 모델·리더 선출·전원 락의 복잡도를 한 단계 끌어올린다.
 - **`--force` drain을 기본 동작으로.**
-  **이유**: 기본값은 PDB와 graceful termination을 존중하고, 막히면 멈춘다. force/`disable-eviction` 류는 NodePool 단위 명시적 opt-in으로만 허용한다. "조용히 데이터를 잃는" 기본값은 만들지 않는다.
+  **이유**: 기본값은 PDB와 graceful termination을 존중하고, 막히면 멈춘다. force 는 NodePool 단위 명시적 opt-in으로만 허용하고, force 도 PDB 는 존중한다. Eviction API 를 건너뛰는 옵션은 두지 않는다. "조용히 데이터를 잃는" 기본값은 만들지 않는다.
 
 ## 3. Design
 
@@ -104,7 +106,7 @@ ONP는 **세 개의 컴포넌트**로 쪼개진다. 한 개의 바이너리로 �
 
 #### 컴포넌트
 
-- **`onp-controller`** — Deployment, leader-elected (단일 active replica). 컨트롤 플레인 노드에 배치한다 (`node-role.kubernetes.io/control-plane` toleration). 모든 reconciliation 로직이 여기 모인다: `NodePool` / `Machine` watch, pending pod watch, fit 시뮬레이션(어떤 Machine을 깨우면 이 파드가 스케줄될까), drain orchestration, 상태 머신 전이. 외부 세계와의 부수 효과(전원 on/off)는 직접 하지 않고 두 agent에게 위임한다.
+- **`onp-controller`** — Deployment, 기본 replica 하나 (여러 개로 늘리려면 leader election 을 켠다). 항상 켜진 노드에 배치한다 (`onp.io/always-on=true` nodeSelector). 모든 reconciliation 로직이 여기 모인다: `NodePool` / `Machine` watch, pending pod watch, fit 시뮬레이션(어떤 Machine을 깨우면 이 파드가 스케줄될까), drain orchestration, 상태 머신 전이. 외부 세계와의 부수 효과(전원 on/off)는 직접 하지 않고 두 agent에게 위임한다.
 
 - **`onp-wol-agent`** — DaemonSet, `hostNetwork: true`. **항상 켜져 있는 노드(=컨트롤 플레인 또는 그에 준하는 노드)에만** 배치한다 (nodeSelector로 제한). 컨트롤러로부터 HTTP/JSON으로 "이 MAC 주소로 매직 패킷 보내" 요청을 받아, 호스트 네트워크 인터페이스에서 L2 브로드캐스트로 송신한다. 상태를 가지지 않는다 — 받은 요청을 그대로 패킷으로 변환할 뿐. (단일 one-shot 요청이라 gRPC 대신 표준 라이브러리 HTTP로 충분하다 — protoc 툴체인과 추가 의존성을 피한다. 전송은 `PowerProvider` 구현 내부에 숨겨져 추후 교체 가능.)
 
@@ -127,7 +129,7 @@ flowchart LR
     Pod[Pending Pod]
 
     subgraph CP["컨트롤 플레인 노드 (always on)"]
-        Ctrl["onp-controller<br/>(Deployment, leader-elected)"]
+        Ctrl["onp-controller<br/>(Deployment)"]
         WoL["onp-wol-agent<br/>(DaemonSet, hostNetwork)"]
     end
 
@@ -146,7 +148,7 @@ flowchart LR
     API -.->|watch| Ctrl
     Ctrl -->|"update Machine<br/>state=ShuttingDown"| API
     API -.->|"watch own<br/>Machine"| Shut
-    Shut -->|systemctl poweroff| OS
+    Shut ==>|systemctl poweroff| OS
 ```
 
 점선은 watch, 굵은 화살표는 물리적 부수 효과(패킷 송신, 전원 차단), 일반 화살표는 API 호출이다. 컨트롤러는 노드와 직접 말하지 않는다 — 깨우기는 wol-agent에, 끄기는 shutdown-agent에 위임한다. 두 agent는 어느 쪽도 상태를 가지지 않으며, 권위 있는 상태는 항상 Kubernetes API 위의 `Machine` 객체에 있다.
@@ -161,7 +163,7 @@ ONP는 두 개의 CRD를 도입한다: `NodePool` (정책)과 `Machine` (개별 
 apiVersion: onp.io/v1alpha1
 kind: NodePool
 spec:
-  minNodes: 1                       # 항상 켜져 있어야 할 최소 노드 수 (하한)
+  minNodes: 1                       # scale-down 하한 (이 수를 채우려고 켜지는 않음)
   maxNodes: 8                       # 깨워둘 수 있는 최대 노드 수 (상한)
 
   machineSelector:                  # 이 풀에 속하는 Machine을 라벨로 묶음
@@ -241,7 +243,7 @@ status:
 
 ### 3.3 Key Workflows
 
-스케일 업과 스케일 다운은 ONP의 두 핵심 워크플로다. 두 흐름 모두 **`Machine.status.state` 를 단일 진실의 원천**으로 삼는 상태 머신 위에서 돈다 — 컨트롤러와 두 agent 사이의 조율을 RPC choreography가 아니라 CRD watch로 한다.
+스케일 업과 스케일 다운은 ONP의 두 핵심 워크플로다. 두 흐름 모두 **`Machine.status.state` 를 단일 진실의 원천**으로 삼는 상태 머신 위에서 돈다 — 컨트롤러와 shutdown-agent 사이의 조율을 RPC choreography가 아니라 CRD watch로 한다. wol-agent 는 상태 없이 HTTP 요청 하나를 처리할 뿐이다.
 
 #### Scale-up
 
@@ -260,9 +262,10 @@ sequenceDiagram
     Ctrl->>Ctrl: fit-check (off Machines 중 후보 선정)
     Ctrl->>Ctrl: maxNodes / cooldown 체크
     Ctrl->>API: 후보의 풀·멤버 재확인 후 maxNodes / cooldown 재판정 (캐시 우회)
-    Ctrl->>API: Machine.status.state = Booting
     Ctrl->>WoL: HTTP WakeRequest(mac, broadcastAddr)
     WoL->>OS: magic packet (L2 broadcast)
+    WoL-->>Ctrl: 요청 수락
+    Ctrl->>API: Machine.status.state = Booting
     OS->>Kub: boot → kubelet start
     Kub->>API: Node register / Ready
     API-->>Ctrl: Node Ready event
@@ -321,7 +324,7 @@ sequenceDiagram
 
 **Drain 실패의 기본 동작.** 세 선택지가 있었다: (a) force 로 밀어버린다, (b) 멈춘다, (c) 설정 가능하게 둔다. (c)를 골랐고 기본값은 (b). 디자인 doc의 Non-Goals에 적은 원칙 — "조용히 데이터를 잃는 기본값은 만들지 않는다" — 의 직접 적용이다. force 는 NodePool 단위 `drain.force: true` 로 명시적 opt-in 해야 켜진다. 멈춘 drain 은 `Ready` 로 되돌린다. 아무것도 끄지 않았고 노드는 계속 파드를 돌리므로 모호한 것이 없다(0.8.6 까지는 `Failed` 로 옮겨 사람이 풀어야 했다). 이 결정의 비용은 노드가 켜진 채로 남는다는 점이고, 운영자는 `DrainTimeout` Event 와 메트릭을 보고 막는 파드를 정리한다. 막는 파드가 남아 있으면 노드가 비지 않으므로 자동 scale-down 은 같은 drain 을 되풀이하지 않는다. 다만 빈 노드의 drain 이 다른 이유로(예: admission webhook 이 cordon 을 거부) 계속 시간 초과하면 `consolidateAfter` 와 `cooldown.scaleDown` 간격으로 되풀이된다.
 
-**꺼진 노드의 Node 객체: 남길까, 지울까 (0.8.0).** Phase 1 은 Node 를 NotReady 로 남겼다 — 같은 객체에 운영자 cordon·라벨·taint 가 붙어 있고, fit 이 그 사실을 읽을 수 있기 때문이다. 대신 꺼진 노드와 그 DaemonSet 파드가 `NotReady`·`Running` 으로 굳어 `kubectl` 에 남는다. EKS 노드 그룹처럼 "꺼지면 사라지는" 모습을 원하는 풀을 위해 NodePool `nodeRetention: Delete` 를 additive enum 으로 두고 기본은 `Retain` 으로 했다: Node 를 지우면 그 위의 운영자 신호가 함께 사라지므로, 조용히 잃는 기본값이 되지 않도록 opt-in 이다. 지우는 것은 **ONP 가 직접 끈 경우**(Ready reason `PoweredOff`)뿐이다. 외부 손실(`NodeLost`)로 Off 가 된 노드는 연결만 끊긴 채 켜져 있을 수 있는데, 그 Node 를 지우면 PodGC 가 아직 도는 파드를 강제 삭제해 다른 노드에 같은 파드가 뜨고(split-brain), 실행 중인 kubelet 은 지워진 Node 를 다시 만들지 않는다. 같은 이유로 `Failed` 인 Machine 의 Node 도, 거기서 `NodeLost` 로 Off 가 된 Node 도 지우지 않는다. ONP 가 끈 뒤라도 사람이 호스트를 다시 켰을 수 있다: 컨트롤러는 Off 확정 시각을 `status.powerOffTime` 에 남기고, 그 뒤에 만들어졌거나(재등록) 그 뒤의 kubelet heartbeat 가 있는 Node 는 지우지 않는다 — 막 등록돼 아직 Ready 가 아닌 Node 를 지우면 실행 중인 kubelet 이 다시 등록하지 않기 때문이다. 이 Node 는 곧 Ready 가 돼 adopt 되므로 경고하지 않는다. 기준을 condition 의 `lastTransitionTime` 이 아닌 별도 필드로 둔 것은, 그 값이 condition status 가 바뀔 때만 움직이기 때문이다. Off 확정은 Node NotReady 를 본 뒤라 kubelet 의 마지막 상태 갱신보다 늦다(실측: 마지막 heartbeat 뒤 약 40초에 node controller 가 Unknown 으로 바꿈). heartbeat 는 kubelet 시계, 기준은 컨트롤러 시계라 시계가 어긋나면 지우지 않는 쪽으로만 틀린다. 운영자 신호(ONP 마커 없는 cordon, `do-not-disrupt`, `always-on`)가 있는 Node 는 지우지 않고 `NodeRetained` Event 로 알린다. 삭제는 `reconcileOff` 의 첫 단계, 전원 켜기보다 먼저 일어나고(켠 뒤라면 새 kubelet 이 쓰는 Node 를 지울 수 있다), 관찰한 객체만 지우도록 UID·resourceVersion precondition 을 단다. 스냅샷을 status 에 저장한 뒤에만 지우고, 삭제 자체가 실패하면 `NodeDeleteFailed` 로 알린 채 Node 를 남겨(= Retain) wake 를 막지 않는다. 다만 resourceVersion 충돌(Conflict)은 실패로 치지 않는다: node controller 가 Off 확정과 같은 순간 Node 를 NotReady 로 갱신해 실클러스터에서는 거의 매번 한 번 충돌하므로(0.8.0 실측), 경고 없이 1초 뒤 다시 판정·삭제한다(0.8.1). 이때도 같은 reconcile 의 wake 는 그대로 진행한다. 실측(2026-12-05, microk8s): Node 삭제 약 40초 뒤 PodGC 가 파드 정리, 약 4분 뒤 calico 가 IP 블록 회수, 부팅 때 kubelet 이 새 UID 로 재등록(wake 33초 그대로), NFD·GPU 라벨은 Ready 뒤 33~64초에 복원. **비용**: 운영자 소유 라벨을 Machine·template 에 옮겨 적어야 하고, 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않는다.
+**꺼진 노드의 Node 객체: 남길까, 지울까 (0.8.0).** Phase 1 은 Node 를 NotReady 로 남겼다 — 같은 객체에 운영자 cordon·라벨·taint 가 붙어 있고, fit 이 그 사실을 읽을 수 있기 때문이다. 대신 꺼진 노드와 그 DaemonSet 파드가 `NotReady`·`Running` 으로 굳어 `kubectl` 에 남는다. EKS 노드 그룹처럼 "꺼지면 사라지는" 모습을 원하는 풀을 위해 NodePool `nodeRetention: Delete` 를 additive enum 으로 두고 기본은 `Retain` 으로 했다: Node 를 지우면 그 위의 운영자 신호가 함께 사라지므로, 조용히 잃는 기본값이 되지 않도록 opt-in 이다. 지우는 것은 **ONP 가 직접 끈 경우**(Ready reason `PoweredOff`)뿐이다. 외부 손실(`NodeLost`)로 Off 가 된 노드는 연결만 끊긴 채 켜져 있을 수 있는데, 그 Node 를 지우면 PodGC 가 아직 도는 파드를 강제 삭제해 다른 노드에 같은 파드가 뜨고(split-brain), 실행 중인 kubelet 은 지워진 Node 를 다시 만들지 않는다. 같은 이유로 `Failed` 인 Machine 의 Node 도, 거기서 `NodeLost` 로 Off 가 된 Node 도 지우지 않는다. ONP 가 끈 뒤라도 사람이 호스트를 다시 켰을 수 있다: 컨트롤러는 Off 확정 시각을 `status.powerOffTime` 에 남기고, 그 뒤에 만들어졌거나(재등록) 그 뒤의 kubelet heartbeat 가 있는 Node 는 지우지 않는다 — 막 등록돼 아직 Ready 가 아닌 Node 를 지우면 실행 중인 kubelet 이 다시 등록하지 않기 때문이다. 이 Node 는 곧 Ready 가 돼 adopt 되므로 경고하지 않는다. 기준을 condition 의 `lastTransitionTime` 이 아닌 별도 필드로 둔 것은, 그 값이 condition status 가 바뀔 때만 움직이기 때문이다. Off 확정은 Node NotReady 를 본 뒤라 kubelet 의 마지막 상태 갱신보다 늦다(실측: 마지막 heartbeat 뒤 약 40초에 node controller 가 Unknown 으로 바꿈). heartbeat 는 kubelet 시계, 기준은 컨트롤러 시계다. kubelet 시계가 빠르면 지우지 않는 쪽으로 틀린다. 느리면 반대다: 다시 켠 호스트의 새 heartbeat 가 기준보다 앞선 시각으로 찍혀, Ready 가 되기 전 몇 초 동안 그 Node 를 지울 수 있다. 시계가 꺼져 있던 시간보다 더 늦어야 생기므로 받아들인 위험으로 둔다. 운영자 신호(ONP 마커 없는 cordon, `do-not-disrupt`, `always-on`)가 있는 Node 는 지우지 않고 `NodeRetained` Event 로 알린다. 삭제는 `reconcileOff` 의 첫 단계, 전원 켜기보다 먼저 일어나고(켠 뒤라면 새 kubelet 이 쓰는 Node 를 지울 수 있다), 관찰한 객체만 지우도록 UID·resourceVersion precondition 을 단다. 스냅샷을 status 에 저장한 뒤에만 지우고, 삭제 자체가 실패하면 `NodeDeleteFailed` 로 알린 채 Node 를 남겨(= Retain) wake 를 막지 않는다. 다만 resourceVersion 충돌(Conflict)은 실패로 치지 않는다: node controller 가 Off 확정과 같은 순간 Node 를 NotReady 로 갱신해 실클러스터에서는 거의 매번 한 번 충돌하므로(0.8.0 실측), 경고 없이 1초 뒤 다시 판정·삭제한다(0.8.1). 이때도 같은 reconcile 의 wake 는 그대로 진행한다. 실측(2026-12-05, microk8s): Node 삭제 약 40초 뒤 PodGC 가 파드 정리, 약 4분 뒤 calico 가 IP 블록 회수, 부팅 때 kubelet 이 새 UID 로 재등록(wake 33초 그대로), NFD·GPU 라벨은 Ready 뒤 33~64초에 복원. **비용**: 운영자 소유 라벨을 Machine·template 에 옮겨 적어야 하고, 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않는다.
 
 **WoL 송신 후 성공 판정.** WoL 매직 패킷은 ack 가 없다 — 패킷이 NIC 에 도달했는지, 도달했는데 BIOS 가 무시했는지, 부팅 중간에 멈췄는지 구분할 수 없다. 그래서 ONP 는 송신 자체의 성공이 아니라 **Node Ready 신호**를 성공의 정의로 삼는다. `bootTimeout` 내 Ready 가 안 오면 Failed 이고, 그 뒤에라도 Ready 가 오면 그 신호를 따라 `Ready` 로 옮긴다. 이 모델은 IPMI/Redfish provider 가 들어와도 그대로 쓰인다 — 전원 명령의 ack 가 있더라도 노드가 실제로 join 했다는 보장은 결국 Node Ready 뿐이다.
 
@@ -373,7 +376,7 @@ PowerProvider:
 
 #### 핵심 트레이드오프
 
-**Symmetric interface + Capabilities 패턴 vs 각 capability 별 interface 분할.** 대안은 `PowerOn`, `PowerOff`, `PowerStatus` 를 세 인터페이스로 쪼개고 provider 가 필요한 것만 구현하는 모양이었다 (Go에서는 type assertion, 다른 언어에서는 mixin). 그러나 ONP의 호출 측은 항상 "이 머신의 전원을 켜라/꺼라"를 동적으로 판단한다 — 컴파일 타임에 어떤 인터페이스를 만족하는지가 아니라 런타임에 capability를 본다. 단일 인터페이스 + Capabilities 가 등록·검색·로깅 모두 단순하다. 인터페이스 폭이 작아서 미사용 메서드 4~5개를 들고 다니는 비용도 작다.
+**Symmetric interface + Capabilities 패턴 vs 각 capability 별 interface 분할.** 대안은 `PowerOn`, `PowerOff`, `PowerStatus` 를 세 인터페이스로 쪼개고 provider 가 필요한 것만 구현하는 모양이었다 (Go에서는 type assertion, 다른 언어에서는 mixin). 그러나 ONP의 호출 측은 항상 "이 머신의 전원을 켜라/꺼라"를 동적으로 판단한다 — 컴파일 타임에 어떤 인터페이스를 만족하는지가 아니라 런타임에 capability를 본다. 단일 인터페이스 + Capabilities 가 등록·검색·로깅 모두 단순하다. 인터페이스 폭이 작아서 쓰지 않는 메서드(WoL 은 `PowerOff`, `PowerStatus` 둘)를 들고 다니는 비용도 작다.
 
 **WoL의 비대칭성을 인터페이스 차원에서 받아들임.** WoL은 정의상 `PowerOn` 만 가능하다 — PowerOff 도, PowerStatus 도 없다. 이 비대칭을 숨기려고 "fake PowerOff = 그냥 에러" 같은 구현을 강제하는 대신, **Capabilities 가 명시적으로 false 를 반환**하게 한다. 호출 측이 capability 를 보고 분기하는 모델이 정직하다.
 
@@ -392,7 +395,6 @@ Phase 1 이후 항목들의 **목록**이다. 각 항목의 설계는 그 시점
 - **`WhenUnderutilized` consolidation**: 덜 차 있는 노드의 워크로드를 재배치하고 끔.
 - **IPMI provider**: full bidirectional 제어 (PowerOn / PowerOff / PowerStatus 전부).
 - **부트 실패 자동 재시도**: 실패가 잦다는 근거가 생기면. 지금은 운영자가 `wake-now` 로 다시 깨운다(3.3 "`Failed` 에서 나가는 길").
-- **CRD 검증**: capacity 음수, 잘못된 기간·provider config 등 거절. 스키마와 CEL 로 하고 webhook 은 두지 않는다.
 - **Dry-run 모드**: "이 결정을 내릴 뻔했다" 로그만, 실제 wake/shutdown 안 함.
 
 **Phase 3 (확장)**
@@ -431,9 +433,9 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 세 컴포넌트는 각자 다른 권한 표면을 가진다. 권한은 모두 **그 컴포넌트가 자기 일을 하는 데 필요한 최소치**로 제한한다.
 
-- **onp-shutdown-agent**: `privileged: true`, `hostPID` — `nsenter` 로 호스트 PID 1 의 namespace 에 진입해 호스트의 `systemctl poweroff` 를 실행하려면 필요하다. 블래스트 반경은 두 가지로 통제한다. (a) Pod Security Admission `privileged` 네임스페이스로 격리 — 다른 워크로드가 같은 PSA 레벨로 흘러들지 않도록. (b) RBAC 는 `Machine` read-only 만. cluster-wide list/watch 권한은 갖되, agent 코드가 **자기 호스트(`spec.nodeName == $NODE_NAME`)에 해당하는 Machine 만** 처리하도록 필터링하고, 어떤 Machine 도 수정하지 않는다 (전원 차단은 로컬 명령이고, 상태 갱신은 컨트롤러 몫).
-- **onp-wol-agent**: `hostNetwork: true`. HTTP 포트가 호스트 NIC 에 노출된다. `hostNetwork` 파드는 CNI 를 우회하므로 NetworkPolicy 로 보호되지 않는다 — 그래서 컨트롤러와 agent 가 **공유 bearer token** 으로 인증한다 (Helm 이 생성·persist 하는 Secret, 양쪽에 주입). 토큰 없는 요청은 `401` 로 거절하고, auth 가 켜져 있는데 토큰이 비어 있으면 agent 는 인증 없이 열지 않고 기동을 거부한다(`--require-token`). 토큰 앞뒤 공백은 양쪽에서 다듬는다., 비교는 constant-time. 페이로드는 `MaxBytesReader` 로 제한한다. agent 는 매직 패킷 송신 외에 아무 권한도 없어, 토큰이 새어도 블래스트 반경은 "임의 MAC 으로 wake 패킷 송신" 에 그친다.
-- **onp-controller**: RBAC 최소화 — Pod / Node read, Pod eviction, `NodePool` / `Machine` read-write, Lease (leader election) read-write. Secret 접근은 Phase 1 에 없다 (WoL 은 자격 증명 불요).
+- **onp-shutdown-agent**: `privileged: true`, `hostPID` — `nsenter` 로 호스트 PID 1 의 namespace 에 진입해 호스트의 `systemctl poweroff` 를 실행하려면 필요하다. 블래스트 반경은 두 가지로 통제한다. (a) Pod Security Admission `privileged` 네임스페이스로 격리 — 다른 워크로드가 같은 PSA 레벨로 흘러들지 않도록. (b) RBAC 는 `Machine` 읽기와 Event 생성만. cluster-wide list/watch 권한은 갖되, agent 코드가 **자기 호스트(`spec.nodeName == $NODE_NAME`)에 해당하는 Machine 만** 처리하도록 필터링하고, 어떤 Machine 도 수정하지 않는다 (전원 차단은 로컬 명령이고, 상태 갱신은 컨트롤러 몫).
+- **onp-wol-agent**: `hostNetwork: true`. HTTP 포트가 호스트 NIC 에 노출된다. `hostNetwork` 파드는 CNI 를 우회하므로 NetworkPolicy 로 보호되지 않는다 — 그래서 컨트롤러와 agent 가 **공유 bearer token** 으로 인증한다 (Helm 이 생성·persist 하는 Secret, 양쪽에 주입). 토큰 없는 요청은 `401` 로 거절하고, auth 가 켜져 있는데 토큰이 비어 있으면 agent 는 인증 없이 열지 않고 기동을 거부한다(`--require-token`). 토큰 앞뒤 공백은 양쪽에서 다듬고, 비교는 constant-time 이다. 페이로드는 `MaxBytesReader` 로 제한한다. agent 는 매직 패킷 송신 외에 아무 권한도 없어, 토큰이 새어도 블래스트 반경은 "임의 MAC 으로 wake 패킷 송신" 에 그친다.
+- **onp-controller**: RBAC 최소화 — Pod read, Pod eviction, Node read·patch(cordon, 라벨, taint)·delete(`nodeRetention: Delete`), PV·PVC get(볼륨이 묶인 노드 판정), `NodePool` read, `Machine` read·patch, 둘의 status 갱신, Event 생성, Lease (leader election) read-write. Secret 접근은 Phase 1 에 없다 (WoL 은 자격 증명 불요).
 
 **미래 provider 의 credentials**. IPMI / Redfish provider 가 들어오면 BMC 자격 증명이 필요해진다. 원칙은 **credentials 는 provider 코드 안에 머무름** — 컨트롤러 핵심은 credential 을 보지 않는다. 구체적으로는 provider 별로 `Secret` 참조를 `Machine.spec.power.<provider>` 에 두고, provider 구현이 자기 Secret 만 읽는 RBAC 로 분리한다 (Phase 2 설계 시 구체화).
 
@@ -443,7 +445,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 **Metrics (`/metrics`, Prometheus 호환)**
 - `onp_nodes_total{pool, state}` — 풀별 상태별 노드 수 (gauge, scrape 시점 collector). 각 풀은 6개 상태를 0 포함해 모두 내보내 "Ready 0대" 알람이 빈 결과가 되지 않는다. 풀에 속하지 않으면 `pool="<none>"`, 여러 풀에 매칭되면 `pool="<conflict>"`.
-- `onp_scale_up_latency_seconds` — pending 감지 → Node Ready 까지 (histogram).
+- `onp_scale_up_latency_seconds` — 전원 켜기 수락(`Booting`) → Node Ready 까지 (histogram).
 - `onp_power_on_total{provider, result}` — 전원 켜기 명령 발행 카운터. (대칭인 `onp_power_off_total` 은 Phase 1 에 없다 — 끄기 경로가 `provider.PowerOff` 가 아니라 shutdown-agent 의 로컬 `poweroff` 라, agent 가 `PoweringOff` Event 를 발행한다. provider 기반 hard-cut 이 들어오는 Phase 2 에서 추가.)
 - `onp_drain_failure_total{reason}` — drain/shutdown 이 깨끗이 끝나지 못한 횟수, 사유별 카운터 (`drain_timeout` | `shutdown_timeout`).
 - `onp_pending_unschedulable` — 시스템이 인지한 큐잉된 파드 수 (gauge, scrape 시점 collector).
@@ -460,7 +462,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 - **PDB 존중**: Eviction API 를 사용 — `kubectl drain` 과 동일한 동작.
 - **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절. 하한은 Node 까지 Ready 인 `Ready` Machine 만 세고, 캐시를 거치지 않고 API 에서 읽는다(0.8.2) — Node 가 NotReady 인 멤버는 노드 손실 경로로 곧 `Off` 가 될 노드다.
-- **`maxConcurrent`**: 풀당 동시에 Draining 상태인 노드 수 제한 (기본 1).
+- **`maxConcurrent`**: 풀당 동시에 내려가는 노드 수 제한 (기본 1). `Draining`, `ShuttingDown`, `drain-now` 를 기다리는 것을 함께 센다.
 - **`onp.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 뒤 `Ready` 로 돌아간다.
 - **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 20 이상만 받는다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하고 그 뒤 10초마다 확인하므로, 그보다 짧으면 빈 노드도 timeout 으로 끄지 못한다. CRD 검증이 생기기 전에 저장된 값은 검증이 막지 못하므로 컨트롤러도 20초를 하한으로 쓴다. 짧은 timeout 이 그대로 통하면 `consolidateAfter: 0` 인 풀에서 `Draining` 과 `Ready` 를 끝없이 오간다. 실제 evict 가 있으면 넉넉히 준다.
 - **`drain.force`**: 기본 `false`. timeout 시 멈춤. `true` 는 NodePool 단위 명시적 opt-in.
@@ -517,4 +519,4 @@ Phase 1 은 **단일 서브넷**을 가정한다 — wol-agent DaemonSet 인스�
 
 ### Leader Election
 
-컨트롤러는 표준 `coordination.k8s.io/Lease` 를 사용해 단일 active replica 를 보장한다. 두 replica 가 동시에 reconcile 하면 같은 Machine 에 대해 모순된 전원 명령이 발행될 수 있다 — 이 위험을 처음부터 차단한다. 운영자는 replica 를 2~3 으로 두어 failover 시간을 줄이되, active 는 항상 하나다.
+두 replica 가 동시에 reconcile 하면 같은 Machine 에 대해 모순된 전원 명령이 발행될 수 있어, active 는 항상 하나로 둔다. 기본은 replica 하나와 `Recreate` 전략이다. failover 시간을 줄이려면 replica 를 2~3 으로 두고 `controller.leaderElect: true` 를 켠다. 그러면 표준 `coordination.k8s.io/Lease` 로 하나만 active 가 된다. leader election 없이 replica 를 늘리면 차트가 렌더링을 거부한다.

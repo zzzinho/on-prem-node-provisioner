@@ -1,5 +1,7 @@
 # ONP — On-Prem Node Provisioner
 
+[English](README.en.md)
+
 [![CI](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
@@ -151,7 +153,7 @@ kind: NodePool
 metadata:
   name: edge
 spec:
-  minNodes: 0                    # 항상 켜 둘 하한
+  minNodes: 0                    # scale-down 하한 (이 수를 채우려고 켜지는 않음)
   maxNodes: 5                    # 켤 수 있는 상한 (생략 시 무제한)
   machineSelector:
     matchLabels: { onp.io/pool: edge }
@@ -336,7 +338,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   - `nvidia.com/gpu` 같은 확장 자원은 노드가 `Draining` 으로 들어갈 때 비교합니다. device plugin 은 Node 가 Ready 가 된 뒤에 등록하기 때문입니다. 이 경고는 노드가 켜져 있던 동안 장치가 끝내 잡히지 않았거나 개수가 다르다는 뜻입니다. fit 은 선언한 확장 자원을 그대로 믿으므로, 그 Machine 이 쓸 수 없는 장치를 요구하는 파드 때문에 계속 깨워질 수 있습니다.
 - **자동 scale-down 이 일어나지 않음**
   - `disruption.consolidationPolicy: WhenEmpty` 와 `consolidateAfter` 가 둘 다 설정돼 있는지 확인합니다.
-  - `minNodes`, `onp.io/always-on`, `onp.io/do-not-disrupt`, `cooldown.scaleDown` 이 막고 있을 수 있습니다. `ScaleDownBlocked` Event 에 이유가 나옵니다.
+  - `minNodes` 나 `maxConcurrent` 에 걸리면 `ScaleDownBlocked` Event 에 이유가 나옵니다. `onp.io/always-on`, `onp.io/do-not-disrupt`, `cooldown.scaleDown` 은 Event 없이 막습니다.
 - **shutdown-agent 가 뜨지 않음**: 노드에 `onp.io/managed=true` 가 있는지, 네임스페이스가 privileged 파드를 허용하는지 확인합니다.
 - **Machine 이 `Failed`**: `kubectl describe machine <이름>` 의 `Ready` condition 에서 reason 을 보고 원인을 고칩니다. status 는 손으로 고치지 않습니다.
 

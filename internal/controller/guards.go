@@ -249,8 +249,9 @@ func poweredOffByONP(m *v1alpha1.Machine) (time.Time, bool) {
 // the Node was created after it, or a condition carries a later heartbeat. The
 // controller confirms a power-off only once the Node is NotReady — after the
 // kubelet's last status update — so a powered-off host's Node shows neither.
-// Heartbeats are stamped by the kubelet's clock, the anchor by the controller's;
-// a skew can only make this answer true, keeping the Node.
+// Heartbeats are stamped by the kubelet's clock, the anchor by the controller's.
+// A fast kubelet clock keeps the Node. A clock behind by more than the time the
+// host was off hides its new heartbeat until the Node is Ready.
 func kubeletSeenSince(node *corev1.Node, since time.Time) bool {
 	if node.CreationTimestamp.After(since) {
 		return true
