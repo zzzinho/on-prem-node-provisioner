@@ -11,7 +11,7 @@ metadata:
     app.kubernetes.io/component: shutdown-agent
 rules:
 - apiGroups:
-  - onp.io
+  - onp.zzzinho.github.io
   resources:
   - machines
   verbs:

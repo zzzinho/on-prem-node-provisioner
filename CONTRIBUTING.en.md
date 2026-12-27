@@ -10,7 +10,7 @@ Thank you for your interest in ONP. This document explains how to build and test
 - **The design principles** are in [`docs/DESIGN.en.md`](docs/DESIGN.en.md). It covers the goals and non-goals, the state machine, failure modes, and trade-offs. Follow these principles in particular:
   - Do not create a default that silently loses data. Drain force is an explicit opt-in, and an ambiguous result moves to `Failed`.
   - Remove Pods only through the Eviction API, which respects PDBs. Do not delete Pods directly.
-  - Always respect `minNodes`, `maxConcurrent`, `onp.io/do-not-disrupt`, and `onp.io/always-on`.
+  - Always respect `minNodes`, `maxConcurrent`, `onp.zzzinho.github.io/do-not-disrupt`, and `onp.zzzinho.github.io/always-on`.
   - Give each component only the minimum RBAC that its job needs.
   - The `NodePool` and `Machine` CRD schemas and the `PowerProvider` interface must not break when they are extended. Adding a provider or a policy must take no more than registering an implementation or adding an enum value.
 - **What is planned** is in [`ROADMAP.md`](ROADMAP.md) (Korean). It also records the changes in each milestone and the tests on a real cluster.

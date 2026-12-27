@@ -61,11 +61,11 @@ func (c *crd) updateErrors(t *testing.T, newManifest, oldManifest string, ratche
 // Machines and the status of both kinds, so a rule that failed those updates
 // would stop the state machine.
 func TestStoredObjectsThatBreakTheNewRules(t *testing.T) {
-	machine := loadCRD(t, "onp.io_machines.yaml")
-	pool := loadCRD(t, "onp.io_nodepools.yaml")
+	machine := loadCRD(t, "onp.zzzinho.github.io_machines.yaml")
+	pool := loadCRD(t, "onp.zzzinho.github.io_nodepools.yaml")
 
 	withAnnotation := func(m string) string {
-		return strings.Replace(m, "metadata:\n", "metadata:\n  annotations: {onp.io/drain-now: \"true\"}\n", 1)
+		return strings.Replace(m, "metadata:\n", "metadata:\n  annotations: {onp.zzzinho.github.io/drain-now: \"true\"}\n", 1)
 	}
 	withStatus := func(m string) string { return m + "status: {totalMachines: 1}\n" }
 

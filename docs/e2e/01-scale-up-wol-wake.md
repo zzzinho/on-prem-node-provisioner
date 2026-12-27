@@ -4,7 +4,7 @@
 
 ## 기능
 
-`scaleup` 컨트롤러가 pending·unschedulable 파드의 spec 을 보고, 꺼진 Machine 중 fit 하는 것을 골라 `onp.io/wake-now` 를 달아 PowerOn 한다(WoL provider → wol-agent 가 L2 브로드캐스트). 이게 ONP 의 "workload-aware proactive" 차별점이다.
+`scaleup` 컨트롤러가 pending·unschedulable 파드의 spec 을 보고, 꺼진 Machine 중 fit 하는 것을 골라 `onp.zzzinho.github.io/wake-now` 를 달아 PowerOn 한다(WoL provider → wol-agent 가 L2 브로드캐스트). 이게 ONP 의 "workload-aware proactive" 차별점이다.
 
 ## 목적
 
@@ -29,7 +29,7 @@
 
    ```bash
    kubectl run up-probe --image=nginx --restart=Never \
-     --overrides='{"spec":{"nodeSelector":{"onp.io/pool":"demo"},
+     --overrides='{"spec":{"nodeSelector":{"onp.zzzinho.github.io/pool":"demo"},
        "containers":[{"name":"up-probe","image":"nginx",
        "resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}]}}'
    ```
@@ -57,8 +57,8 @@
 
 ### 함정 — 부팅이 boot timeout 안에 끝나지 않음
 
-Machine 이 `Failed` 가 된다. 늦게라도 Node 가 Ready 가 되면 스스로 `Ready` 로 돌아온다. 아니면 원인을 고친 뒤 `kubectl annotate machine worker-1 onp.io/wake-now=true` 로 다시 깨운다.
+Machine 이 `Failed` 가 된다. 늦게라도 Node 가 Ready 가 되면 스스로 `Ready` 로 돌아온다. 아니면 원인을 고친 뒤 `kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true` 로 다시 깨운다.
 
 ### 함정 — 깨웠는데 파드가 Pending
 
-노드 `worker-1` 에 `onp.io/pool=demo` 라벨이 없으면 wake 는 일어나지만(fit 시뮬레이션은 `template.labels` 사용) 파드가 바인딩되지 않는다. 공통 전제의 노드 라벨을 확인한다.
+노드 `worker-1` 에 `onp.zzzinho.github.io/pool=demo` 라벨이 없으면 wake 는 일어나지만(fit 시뮬레이션은 `template.labels` 사용) 파드가 바인딩되지 않는다. 공통 전제의 노드 라벨을 확인한다.

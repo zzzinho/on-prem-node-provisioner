@@ -76,7 +76,7 @@ Phase 1에서 의도적으로 다루지 않는 항목 — IPMI/Redfish provider 
 - **안전한 스케일 다운**: 노드가 비어 있고 `consolidateAfter` 동안 유지되면 cordon → drain → 전원 off 순서로 줄인다. PDB(`PodDisruptionBudget`)를 존중하고, drain이 막히면 멈춘다.
 - **선언적 CRD 모델**: 노드 풀의 정책은 `NodePool` 로, 개별 물리 노드의 신원/전원 메타데이터는 `Machine` 으로 표현한다. 정적 config 파일이 아니라 Kubernetes 객체로 관리한다.
 - **Pluggable Power Provider**: 전원 제어는 `PowerProvider` 인터페이스 뒤에 숨긴다. Phase 1은 WoL 구현 하나만 싣지만, IPMI/Redfish/스크립트 등 다른 백엔드를 같은 모양으로 끼울 수 있다.
-- **운영 안전장치**: NodePool 단위 `minNodes` 하한 / `maxConcurrent` 동시 drain 상한, Node/Pod 단위 `onp.io/do-not-disrupt` opt-out, `cooldown.scaleDown`, drain `timeoutSeconds` 설정 가능. 기본값은 모두 "보수적으로 안전한 쪽".
+- **운영 안전장치**: NodePool 단위 `minNodes` 하한 / `maxConcurrent` 동시 drain 상한, Node/Pod 단위 `onp.zzzinho.github.io/do-not-disrupt` opt-out, `cooldown.scaleDown`, drain `timeoutSeconds` 설정 가능. 기본값은 모두 "보수적으로 안전한 쪽".
 - **표준 관측성**: `/metrics` 엔드포인트로 Prometheus 호환 메트릭(스케일 결정, 노드 상태 전이, drain 결과 등)을 노출한다.
 
 ### Non-Goals
@@ -106,7 +106,7 @@ ONP는 **세 개의 컴포넌트**로 쪼개진다. 한 개의 바이너리로 �
 
 #### 컴포넌트
 
-- **`onp-controller`** — Deployment, 기본 replica 하나 (여러 개로 늘리려면 leader election 을 켠다). 항상 켜진 노드에 배치한다 (`onp.io/always-on=true` nodeSelector). 모든 reconciliation 로직이 여기 모인다: `NodePool` / `Machine` watch, pending pod watch, fit 시뮬레이션(어떤 Machine을 깨우면 이 파드가 스케줄될까), drain orchestration, 상태 머신 전이. 외부 세계와의 부수 효과(전원 on/off)는 직접 하지 않고 두 agent에게 위임한다.
+- **`onp-controller`** — Deployment, 기본 replica 하나 (여러 개로 늘리려면 leader election 을 켠다). 항상 켜진 노드에 배치한다 (`onp.zzzinho.github.io/always-on=true` nodeSelector). 모든 reconciliation 로직이 여기 모인다: `NodePool` / `Machine` watch, pending pod watch, fit 시뮬레이션(어떤 Machine을 깨우면 이 파드가 스케줄될까), drain orchestration, 상태 머신 전이. 외부 세계와의 부수 효과(전원 on/off)는 직접 하지 않고 두 agent에게 위임한다.
 
 - **`onp-wol-agent`** — DaemonSet, `hostNetwork: true`. **항상 켜져 있는 노드(=컨트롤 플레인 또는 그에 준하는 노드)에만** 배치한다 (nodeSelector로 제한). 컨트롤러로부터 HTTP/JSON으로 "이 MAC 주소로 매직 패킷 보내" 요청을 받아, 호스트 네트워크 인터페이스에서 L2 브로드캐스트로 송신한다. 상태를 가지지 않는다 — 받은 요청을 그대로 패킷으로 변환할 뿐. (단일 one-shot 요청이라 gRPC 대신 표준 라이브러리 HTTP로 충분하다 — protoc 툴체인과 추가 의존성을 피한다. 전송은 `PowerProvider` 구현 내부에 숨겨져 추후 교체 가능.)
 
@@ -157,10 +157,12 @@ flowchart LR
 
 ONP는 두 개의 CRD를 도입한다: `NodePool` (정책)과 `Machine` (개별 물리 노드의 신원/전원 메타데이터). 아래는 **디자인 결정과 직접 얽힌 필드만** 추린 sketch다. 전체 스키마(검증 룰, 기본값, optional/required 표시 등)는 별도 reference doc에서 다룬다.
 
+API 그룹과 라벨·어노테이션 접두사는 `onp.zzzinho.github.io` 다. 공개한 뒤에는 바꾸기 어려운 이름이라, 남이 등록한 도메인과 겹치지 않게 프로젝트가 실제로 소유한 GitHub Pages 도메인을 쓴다.
+
 #### `NodePool` (sketch)
 
 ```yaml
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: NodePool
 spec:
   minNodes: 1                       # scale-down 하한 (이 수를 채우려고 켜지는 않음)
@@ -168,7 +170,7 @@ spec:
 
   machineSelector:                  # 이 풀에 속하는 Machine을 라벨로 묶음
     matchLabels:
-      onp.io/pool: gpu
+      onp.zzzinho.github.io/pool: gpu
 
   template:                         # 깨어났을 때 Node에 부여될 라벨/테인트 힌트
     labels: { ... }
@@ -193,12 +195,12 @@ spec:
 #### `Machine` (sketch)
 
 ```yaml
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: Machine
 metadata:
   name: node-a01                    # = Node 이름 (Phase 1)
   labels:
-    onp.io/pool: gpu
+    onp.zzzinho.github.io/pool: gpu
 spec:
   nodeName: node-a01                # Phase 1은 metadata.name과 같음. 불변 (CEL)
 
@@ -279,7 +281,7 @@ power-on 요청 자체가 에러면(wol-agent 다운, 토큰 불일치, agent �
 
 **헛된 깨우기.** fit 은 kube-scheduler 가 보는 조건을 다 보지 않으므로(바인딩되지 않은 immediate PVC, topology spread, 파드 간 affinity) 켠 노드에 파드가 올라가지 않을 수 있다. 그대로 두면 빈 노드가 꺼진 뒤 같은 파드가 다시 켜는 일이 끝없이 되풀이된다. ONP 는 그 조건들을 하나씩 흉내 내지 않고 결과를 본다. 파드가 기다리던 노드가 그 파드에게 2분(readySettle) 동안 열려 있었는데도 파드가 그대로 pending 이면 헛된 깨우기다. 열려 있다는 것은 노드가 Ready 이고, fit 으로는 파드가 들어가고, 다른 워크로드가 없다는 뜻이다. 그때부터 1시간 동안 그 파드를 위해서는 그 Machine 을 깨우지 않고, 다시 헛되면 두 배씩 24시간까지 늘린다. 나머지 Machine 은 그대로 후보다. fit 이 보지 않는 조건은 노드마다 다를 수 있어서, 파드의 깨우기를 모두 멈추면 다른 노드에는 올라갈 수 있는 파드가 그 노드를 얻지 못한다. 시간이 지난 Machine 은 후보로 돌아오지만 헛된 적이 없는 후보보다 나중에 고른다. `maxNodes` 나 cooldown 때문에 다른 후보가 그 시간보다 오래 막히면, best-fit 이 헛됐던 Machine 만 되풀이해 고르기 때문이다. 깨우지 않기로 한 Machine 이 다른 파드 때문에 켜져도 이 파드는 그것을 기다리지 않고 다시 세지도 않는다. 깨울 후보, 진행 중인 깨우기, cooldown 이나 `maxNodes` 가 풀리기를 기다리는 후보가 모두 없으면 `ScaleUpFutile` Event 로 헛됐던 Machine 과 시각을 알리고, 나머지 Machine 을 깨울 수 없는 이유도 함께 적는다. 그동안에도 60초마다 다시 보므로, 새로 추가되거나 막 꺼진 Machine 은 곧 후보가 된다. 어디에도 올라가지 못하는 파드가 노드를 헛되이 켜는 횟수는 Machine 수에 비례한다. 다른 워크로드가 그 노드를 쓰지 않거나 `consolidateAfter` 가 2분 이상이면, 첫 24시간에 Machine 마다 많아야 다섯 번이다. 같은 깨우기를 함께 기다린 파드(한 Deployment 의 복제본들)도 각자 같은 판정을 받으므로 파드 수만큼 되풀이하지 않는다. 노드에 다른 워크로드가 보이면 2분을 처음부터 다시 잰다. 그 워크로드가 파드를 막고 있었을 수 있고(anti-affinity 복제본), 그것이 끝나면 파드가 올라갈 수 있기 때문이다. `consolidateAfter` 가 짧으면 컨트롤러가 파드를 다시 보기 전에 노드가 꺼지므로, 그때는 drain 이 시작된 시각까지 잰다. 그 시간이 2분이 안 되면 다음 깨우기에 더한다. 그러지 않으면 켤 때마다 짧은 파드가 먼저 도는 노드는 2분을 한 번도 채우지 못해 되풀이해 켜진다. 부팅에 실패했거나 유실된 노드의 시간은 세지 않는다. 기록은 컨트롤러 메모리에 파드와 Machine 마다 두고, 파드가 배정되거나 사라지면, 또는 Machine 이 어느 풀에도 없으면 지운다. CRD 에 두지 않은 것은 잃어도 재시작 뒤 파드마다 Machine 하나에 깨우기 한 번이 더 드는 데 그치기 때문이다. 받아들인 한계는 셋이다. 첫째, 정착 시간보다 늦게 준비되는 노드(느린 device plugin, 오래 걸리는 볼륨 프로비저닝)도 헛되다고 판정하고 다음 Machine 을 깨운다. 노드가 켜져 있는 동안 파드가 올라가면 기록이 지워진다. 둘째, 기록이 파드 단위라, 올라가지 못하는 파드가 서로 다른 때에 생기면 파드마다 따로 깨운다(CronJob 포함). 셋째, 켤 때마다 다른 워크로드가 노드를 쓰고 끝나자마자 노드가 꺼지면(`consolidateAfter` 가 0 에 가까울 때) 열려 있던 시간이 조금씩만 쌓여, 헛되다고 판정하기까지 여러 번 켠다. 파드가 쓰는 PVC 가 아예 없으면 깨우기 전에 알 수 있으므로 어떤 노드도 맞지 않는 것으로 본다.
 
-**Cordon 수명주기 (scale-down ↔ scale-up 연결).** scale-down 이 cordon 한 노드는 `Draining → ShuttingDown → Off` 내내 cordon 된 채로 전원이 꺼지고, 이후 scale-up 으로 다시 깨어나 `Ready` 가 될 때 컨트롤러가 자동으로 uncordon 한다. Phase 1 노드는 long-lived 라 같은 Node 객체가 재사용되므로, cordon 을 안 풀면 깨운 노드가 `unschedulable` 로 남아 정작 깨운 원인이 된 pending 파드를 못 받는다. 운영자가 손으로 cordon 한 노드까지 풀어버리지 않도록, ONP 는 자기가 cordon 할 때 Node 에 `onp.io/cordoned-by-onp` 마커를 달고 wake 시 **마커가 있는 노드만** uncordon 한다 (drain timeout 경로의 uncordon 도 같은 마커를 지운다). 클라우드 오토스케일러가 노드를 통째로 버리고 새로 만드는 것과 달리, on-prem 의 "같은 노드를 껐다 켠다" 모델에서 생기는 고유한 수명주기다. `nodeRetention: Delete` 인 풀은 꺼질 때 Node 객체가 지워지므로 깨어난 노드는 kubelet 이 새로 등록한 Node 이고, 풀어야 할 cordon 도 마커도 없다.
+**Cordon 수명주기 (scale-down ↔ scale-up 연결).** scale-down 이 cordon 한 노드는 `Draining → ShuttingDown → Off` 내내 cordon 된 채로 전원이 꺼지고, 이후 scale-up 으로 다시 깨어나 `Ready` 가 될 때 컨트롤러가 자동으로 uncordon 한다. Phase 1 노드는 long-lived 라 같은 Node 객체가 재사용되므로, cordon 을 안 풀면 깨운 노드가 `unschedulable` 로 남아 정작 깨운 원인이 된 pending 파드를 못 받는다. 운영자가 손으로 cordon 한 노드까지 풀어버리지 않도록, ONP 는 자기가 cordon 할 때 Node 에 `onp.zzzinho.github.io/cordoned-by-onp` 마커를 달고 wake 시 **마커가 있는 노드만** uncordon 한다 (drain timeout 경로의 uncordon 도 같은 마커를 지운다). 클라우드 오토스케일러가 노드를 통째로 버리고 새로 만드는 것과 달리, on-prem 의 "같은 노드를 껐다 켠다" 모델에서 생기는 고유한 수명주기다. `nodeRetention: Delete` 인 풀은 꺼질 때 Node 객체가 지워지므로 깨어난 노드는 kubelet 이 새로 등록한 Node 이고, 풀어야 할 cordon 도 마커도 없다.
 
 #### Scale-down
 
@@ -331,7 +333,7 @@ sequenceDiagram
 
 **Drain 실패의 기본 동작.** 세 선택지가 있었다: (a) force 로 밀어버린다, (b) 멈춘다, (c) 설정 가능하게 둔다. (c)를 골랐고 기본값은 (b). 디자인 doc의 Non-Goals에 적은 원칙 — "조용히 데이터를 잃는 기본값은 만들지 않는다" — 의 직접 적용이다. force 는 NodePool 단위 `drain.force: true` 로 명시적 opt-in 해야 켜진다. 멈춘 drain 은 `Ready` 로 되돌린다. 아무것도 끄지 않았고 노드는 계속 파드를 돌리므로 모호한 것이 없다(0.8.6 까지는 `Failed` 로 옮겨 사람이 풀어야 했다). 이 결정의 비용은 노드가 켜진 채로 남는다는 점이고, 운영자는 `DrainTimeout` Event 와 메트릭을 보고 막는 파드를 정리한다. 막는 파드가 남아 있으면 노드가 비지 않으므로 자동 scale-down 은 같은 drain 을 되풀이하지 않는다. 다만 빈 노드에 cordon 을 걸지 못하면(예: admission webhook 이 거부) 자동 scale-down 은 10초 뒤 `ScaleDownAborted` 로 멈추고, `consolidateAfter` 와 `cooldown.scaleDown` 간격으로 되풀이된다.
 
-**자동 scale-down 은 evict 하지 않는다.** `WhenEmpty` 는 빈 노드만 끈다는 약속이다. 빈 노드를 고른 뒤 cordon 이 스케줄러에 반영되기까지 파드가 붙을 수 있는데, 0.9.0 까지는 이 drain 이 수동 drain 과 구분되지 않아 그 파드를 evict 하고 노드를 껐다. 이제 자동으로 시작한 drain 은 workload 파드가 보이면 cordon 을 풀고 `Ready` 로 돌아간다. 빈 노드 타이머도 지우므로 다시 `consolidateAfter` 동안 비어 있어야 끈다. drain timeout 이나 실패 메트릭으로는 세지 않는다. 누가 요청했는지는 두 자리에 남는다. `Ready` 에서는 `onp.io/drain-now` 의 값(운영자는 `true`, ONP 는 `when-empty`)이고, `Draining` 에서는 `DrainSucceeded` condition(status `Unknown`)의 reason(`RequestedByOperator`, `RequestedByScaleDown`)이다. reason 은 `Draining` 전이와 같은 쓰기에 들어가므로 컨트롤러가 어느 쓰기 사이에서 재시작해도 남는다. evict 는 `RequestedByOperator` 일 때만 하고, 기록이 없으면 하지 않는다. 0.9.0 이 시작한 drain 이 그렇다. 진행 중인 자동 drain 에 운영자가 `drain-now=true` 를 달면 reason 을 바꿔 운영자의 drain 으로 이어 간다. **대안**: 새 status 필드는 CRD 를 함께 갱신해야 하는데, Helm 은 CRD 를 갱신하지 않으므로 빠뜨리면 API 서버가 그 필드를 조용히 버려 수동 drain 이 evict 하지 못한다. 어노테이션을 drain 이 끝날 때까지 남겨 두는 방법은 0.9.0 이 미처 지우지 못한 `true` 와 운영자의 `true` 를 구분하지 못한다. **비용**: 컨트롤러가 자기가 쓴 condition 의 reason 을 읽어 판단한다. `Ready` condition 의 reason 도 이미 그렇게 쓴다(`PoweredOff`, `Failed` 의 이유).
+**자동 scale-down 은 evict 하지 않는다.** `WhenEmpty` 는 빈 노드만 끈다는 약속이다. 빈 노드를 고른 뒤 cordon 이 스케줄러에 반영되기까지 파드가 붙을 수 있는데, 0.9.0 까지는 이 drain 이 수동 drain 과 구분되지 않아 그 파드를 evict 하고 노드를 껐다. 이제 자동으로 시작한 drain 은 workload 파드가 보이면 cordon 을 풀고 `Ready` 로 돌아간다. 빈 노드 타이머도 지우므로 다시 `consolidateAfter` 동안 비어 있어야 끈다. drain timeout 이나 실패 메트릭으로는 세지 않는다. 누가 요청했는지는 두 자리에 남는다. `Ready` 에서는 `onp.zzzinho.github.io/drain-now` 의 값(운영자는 `true`, ONP 는 `when-empty`)이고, `Draining` 에서는 `DrainSucceeded` condition(status `Unknown`)의 reason(`RequestedByOperator`, `RequestedByScaleDown`)이다. reason 은 `Draining` 전이와 같은 쓰기에 들어가므로 컨트롤러가 어느 쓰기 사이에서 재시작해도 남는다. evict 는 `RequestedByOperator` 일 때만 하고, 기록이 없으면 하지 않는다. 0.9.0 이 시작한 drain 이 그렇다. 진행 중인 자동 drain 에 운영자가 `drain-now=true` 를 달면 reason 을 바꿔 운영자의 drain 으로 이어 간다. **대안**: 새 status 필드는 CRD 를 함께 갱신해야 하는데, Helm 은 CRD 를 갱신하지 않으므로 빠뜨리면 API 서버가 그 필드를 조용히 버려 수동 drain 이 evict 하지 못한다. 어노테이션을 drain 이 끝날 때까지 남겨 두는 방법은 0.9.0 이 미처 지우지 못한 `true` 와 운영자의 `true` 를 구분하지 못한다. **비용**: 컨트롤러가 자기가 쓴 condition 의 reason 을 읽어 판단한다. `Ready` condition 의 reason 도 이미 그렇게 쓴다(`PoweredOff`, `Failed` 의 이유).
 
 **꺼진 노드의 Node 객체: 남길까, 지울까 (0.8.0).** Phase 1 은 Node 를 NotReady 로 남겼다 — 같은 객체에 운영자 cordon·라벨·taint 가 붙어 있고, fit 이 그 사실을 읽을 수 있기 때문이다. 대신 꺼진 노드와 그 DaemonSet 파드가 `NotReady`·`Running` 으로 굳어 `kubectl` 에 남는다. EKS 노드 그룹처럼 "꺼지면 사라지는" 모습을 원하는 풀을 위해 NodePool `nodeRetention: Delete` 를 additive enum 으로 두고 기본은 `Retain` 으로 했다: Node 를 지우면 그 위의 운영자 신호가 함께 사라지므로, 조용히 잃는 기본값이 되지 않도록 opt-in 이다. 지우는 것은 **ONP 가 직접 끈 경우**(Ready reason `PoweredOff`)뿐이다. 외부 손실(`NodeLost`)로 Off 가 된 노드는 연결만 끊긴 채 켜져 있을 수 있는데, 그 Node 를 지우면 PodGC 가 아직 도는 파드를 강제 삭제해 다른 노드에 같은 파드가 뜨고(split-brain), 실행 중인 kubelet 은 지워진 Node 를 다시 만들지 않는다. 같은 이유로 `Failed` 인 Machine 의 Node 도, 거기서 `NodeLost` 로 Off 가 된 Node 도 지우지 않는다. ONP 가 끈 뒤라도 사람이 호스트를 다시 켰을 수 있다: 컨트롤러는 Off 확정 시각을 `status.powerOffTime` 에 남기고, 그 뒤에 만들어졌거나(재등록) 그 뒤의 kubelet heartbeat 가 있는 Node 는 지우지 않는다 — 막 등록돼 아직 Ready 가 아닌 Node 를 지우면 실행 중인 kubelet 이 다시 등록하지 않기 때문이다. 이 Node 는 곧 Ready 가 돼 adopt 되므로 경고하지 않는다. 기준을 condition 의 `lastTransitionTime` 이 아닌 별도 필드로 둔 것은, 그 값이 condition status 가 바뀔 때만 움직이기 때문이다. Off 확정은 Node NotReady 를 본 뒤라 kubelet 의 마지막 상태 갱신보다 늦다(실측: 마지막 heartbeat 뒤 약 40초에 node controller 가 Unknown 으로 바꿈). heartbeat 는 kubelet 시계, 기준은 컨트롤러 시계다. kubelet 시계가 빠르면 지우지 않는 쪽으로 틀린다. 느리면 반대다: 다시 켠 호스트의 새 heartbeat 가 기준보다 앞선 시각으로 찍혀, Ready 가 되기 전 몇 초 동안 그 Node 를 지울 수 있다. 시계가 꺼져 있던 시간보다 더 늦어야 생기므로 받아들인 위험으로 둔다. 운영자 신호(ONP 마커 없는 cordon, `do-not-disrupt`, `always-on`)가 있는 Node 는 지우지 않고 `NodeRetained` Event 로 알린다. 삭제는 `reconcileOff` 의 첫 단계, 전원 켜기보다 먼저 일어나고(켠 뒤라면 새 kubelet 이 쓰는 Node 를 지울 수 있다), 관찰한 객체만 지우도록 UID·resourceVersion precondition 을 단다. 스냅샷을 status 에 저장한 뒤에만 지우고, 삭제 자체가 실패하면 `NodeDeleteFailed` 로 알린 채 Node 를 남겨(= Retain) wake 를 막지 않는다. 다만 resourceVersion 충돌(Conflict)은 실패로 치지 않는다: node controller 가 Off 확정과 같은 순간 Node 를 NotReady 로 갱신해 실클러스터에서는 거의 매번 한 번 충돌하므로(0.8.0 실측), 경고 없이 1초 뒤 다시 판정·삭제한다(0.8.1). 이때도 같은 reconcile 의 wake 는 그대로 진행한다. 실측(2026-12-05, microk8s): Node 삭제 약 40초 뒤 PodGC 가 파드 정리, 약 4분 뒤 calico 가 IP 블록 회수, 부팅 때 kubelet 이 새 UID 로 재등록(wake 33초 그대로), NFD·GPU 라벨은 Ready 뒤 33~64초에 복원. **비용**: 운영자 소유 라벨을 Machine·template 에 옮겨 적어야 하고, 스냅샷은 마지막으로 끈 시점의 사실이라 그 뒤 바뀐 하드웨어는 다음 부팅 전까지 fit 에 반영되지 않는다.
 
@@ -428,7 +430,7 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 [Cluster API (CAPI)](https://cluster-api.sigs.k8s.io/) 의 `Machine` / `MachineDeployment` 모델 위에 ONP 를 infrastructure provider 로 구현하는 길.
 
-**트레이드오프**: CAPI 는 **머신 라이프사이클 전체**(provision → bootstrap → join → decommission)를 다루는 도구다. ONP 가 원하는 건 그 라이프사이클 중 마지막 단계 — "이미 join 된 머신의 전원만". CAPI infra provider 로 구현하면 provision / bootstrap / join 단계 대부분을 no-op 으로 채워야 하고, 그 추상화가 도리어 단순한 전원 관리를 가린다 — 운영자가 "왜 InfrastructureMachineTemplate 이 필요하지?" 같은 질문에 답해야 한다. 또 하나의 실용적 문제: **`Machine` CRD 이름 충돌**. CAPI 가 `cluster.x-k8s.io/Machine` 을 점유하고, ONP 가 `onp.io/Machine` 을 도입하면 두 객체가 같은 클러스터에 공존하며 운영자 혼동의 원인이 된다. Phase 2 에서 `PhysicalMachine` 등으로 rename 하는 옵션을 열어둔다 — 이 결정 자체가 alternatives 의 잔재다.
+**트레이드오프**: CAPI 는 **머신 라이프사이클 전체**(provision → bootstrap → join → decommission)를 다루는 도구다. ONP 가 원하는 건 그 라이프사이클 중 마지막 단계 — "이미 join 된 머신의 전원만". CAPI infra provider 로 구현하면 provision / bootstrap / join 단계 대부분을 no-op 으로 채워야 하고, 그 추상화가 도리어 단순한 전원 관리를 가린다 — 운영자가 "왜 InfrastructureMachineTemplate 이 필요하지?" 같은 질문에 답해야 한다. 또 하나의 실용적 문제: **`Machine` CRD 이름 충돌**. CAPI 가 `cluster.x-k8s.io/Machine` 을 점유하고, ONP 가 `onp.zzzinho.github.io/Machine` 을 도입하면 두 객체가 같은 클러스터에 공존하며 운영자 혼동의 원인이 된다. Phase 2 에서 `PhysicalMachine` 등으로 rename 하는 옵션을 열어둔다 — 이 결정 자체가 alternatives 의 잔재다.
 
 ### 4.3 정적 스크립트 + cron
 
@@ -469,12 +471,12 @@ ONP의 목표 — workload-aware proactive wake-up + 선언적 CRD + pluggable p
 
 스케일 다운은 데이터 손실 위험이 가장 큰 동작이다. 모든 안전장치는 한 자리에 모아둔다:
 
-- **자동 scale-down 은 evict 하지 않음**: 빈 노드만 끈다. 노드에 파드가 붙으면 멈추고 `Ready` 로 돌아간다(`ScaleDownAborted` Event). 파드를 evict 하는 것은 운영자가 `onp.io/drain-now=true` 로 요청한 drain 뿐이다.
+- **자동 scale-down 은 evict 하지 않음**: 빈 노드만 끈다. 노드에 파드가 붙으면 멈추고 `Ready` 로 돌아간다(`ScaleDownAborted` Event). 파드를 evict 하는 것은 운영자가 `onp.zzzinho.github.io/drain-now=true` 로 요청한 drain 뿐이다.
 - **PDB 존중**: Eviction API 를 사용한다. PDB 와 컨트롤러 없는 파드를 다루는 방식은 `kubectl drain` 과 비슷하지만 같지는 않다. `kubectl drain` 은 `emptyDir` 볼륨이 있는 파드도 기본으로 거부하지만, ONP 는 막지 않는다. 관리되는 파드는 다른 노드에 다시 뜨고, 오토스케일러들도 흔히 그렇게 한다. 그 볼륨의 데이터는 사라진다.
 - **컨트롤러가 없는 파드**: controller ownerReference 가 없는 파드는 evict 하면 다시 만들어지지 않는다. `do-not-disrupt` 파드와 똑같이 다룬다. force 가 아니면 evict 하지 않고, 남아 있는 동안 노드를 끄지 않는다.
 - **`minNodes` 하한**: 풀이 minNodes 아래로 내려가는 스케일 다운은 거절. 하한은 Node 까지 Ready 인 `Ready` Machine 만 세고, 캐시를 거치지 않고 API 에서 읽는다(0.8.2) — Node 가 NotReady 인 멤버는 노드 손실 경로로 곧 `Off` 가 될 노드다.
 - **`maxConcurrent`**: 풀당 동시에 내려가는 노드 수 제한 (기본 1). `Draining`, `ShuttingDown`, `drain-now` 를 기다리는 것을 함께 센다.
-- **`onp.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 뒤 `Ready` 로 돌아간다.
+- **`onp.zzzinho.github.io/do-not-disrupt` 어노테이션**: Node 또는 Pod 단위 opt-out. 어노테이션이 붙은 Pod 가 있으면 — DaemonSet·static Pod 포함 — 그 노드는 스케일 다운 후보에서 제외. 수동 drain 은 그런 Pod 를 evict 하지 않고(force 제외), 남아 있는 동안 노드를 끄지 않아 drain timeout 뒤 `Ready` 로 돌아간다.
 - **`drain.timeoutSeconds`**: 설정 가능. 기본 300s. 20 이상만 받는다 — drain 은 시작 뒤 한 폴링(10초) 동안 cordon 이 스케줄러에 반영되기를 기다린 다음에야 evict·빈 노드 판정을 하고 그 뒤 10초마다 확인하므로, 그보다 짧으면 빈 노드도 timeout 으로 끄지 못한다. CRD 검증이 생기기 전에 저장된 값은 검증이 막지 못하므로 컨트롤러도 20초를 하한으로 쓴다. 짧은 timeout 이 그대로 통하면 `consolidateAfter: 0` 인 풀에서 `Draining` 과 `Ready` 를 끝없이 오간다. 실제 evict 가 있으면 넉넉히 준다.
 - **`drain.force`**: 기본 `false`. timeout 시 멈춤. `true` 는 NodePool 단위 명시적 opt-in 이고, 운영자가 요청한 drain 에만 효과가 있다.
 

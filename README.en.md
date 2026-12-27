@@ -5,7 +5,7 @@
 [![CI](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
-[![API](https://img.shields.io/badge/API-onp.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
+[![API](https://img.shields.io/badge/API-onp.zzzinho.github.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
 
 ONP is a Kubernetes controller that wakes powered-off, on-prem physical nodes with Wake-on-LAN when you need them, and drains and powers them off when they are empty. It chooses which node to wake from the specs of the Pods that could not be scheduled, not from node utilization.
 
@@ -24,12 +24,12 @@ ONP has three components. A WoL magic packet is an L2 broadcast, so sending one 
 
 ```mermaid
 flowchart LR
-  crd[("Machine / NodePool<br/>(onp.io/v1alpha1)")]
-  subgraph cp["Always-on node (onp.io/always-on=true)"]
+  crd[("Machine / NodePool<br/>(onp.zzzinho.github.io/v1alpha1)")]
+  subgraph cp["Always-on node (onp.zzzinho.github.io/always-on=true)"]
     ctrl["onp-controller<br/>Deployment"]
     wol["onp-wol-agent<br/>DaemonSet · hostNetwork"]
   end
-  subgraph mn["Managed node (onp.io/managed=true)"]
+  subgraph mn["Managed node (onp.zzzinho.github.io/managed=true)"]
     sd["onp-shutdown-agent<br/>DaemonSet · privileged"]
   end
   ctrl -->|"watch / update"| crd
@@ -52,28 +52,28 @@ The controller and the shutdown-agent do not talk to each other directly. They c
 ```mermaid
 stateDiagram-v2
   [*] --> Off
-  Off --> Booting: wake (pending Pod or onp.io/wake-now)
+  Off --> Booting: wake (pending Pod or onp.zzzinho.github.io/wake-now)
   Booting --> Ready: Node Ready
   Off --> Ready: Node is already Ready (adopt)
   Off --> Failed: power-on keeps failing / template rejected
   Booting --> Failed: boot timeout / template rejected
-  Ready --> Draining: empty node (or onp.io/drain-now)
+  Ready --> Draining: empty node (or onp.zzzinho.github.io/drain-now)
   Ready --> Off: NotReady for a reason outside ONP (after the node-loss grace)
   Draining --> ShuttingDown: all Pods are gone
   Draining --> Ready: drain timeout, or a Pod arrived during automatic scale-down (uncordon)
   ShuttingDown --> Off: Node confirmed NotReady
   ShuttingDown --> Failed: shutdown timeout
   Failed --> Ready: Node becomes Ready late (except after shutdown timeout)
-  Failed --> Off: onp.io/wake-now, or Node NotReady after the failure (except after boot timeout or power-on failure)
+  Failed --> Off: onp.zzzinho.github.io/wake-now, or Node NotReady after the failure (except after boot timeout or power-on failure)
 ```
 
-`Failed` means one of two things. Either ONP cannot tell whether the host is on or off, or the host is on but its Node does not accept the pool's template. When the Node's status gives the answer, ONP leaves `Failed` on its own. If you set `onp.io/wake-now`, ONP wakes the node again whatever the cause of the failure. You never need to edit `Machine.status` by hand (see [Troubleshooting](#troubleshooting)).
+`Failed` means one of two things. Either ONP cannot tell whether the host is on or off, or the host is on but its Node does not accept the pool's template. When the Node's status gives the answer, ONP leaves `Failed` on its own. If you set `onp.zzzinho.github.io/wake-now`, ONP wakes the node again whatever the cause of the failure. You never need to edit `Machine.status` by hand (see [Troubleshooting](#troubleshooting)).
 
 ### Scale-up
 
 1. A Pod cannot be scheduled (`Unschedulable`).
 2. The controller looks at the Machines in `Off` and chooses a node that the Pod can run on. It judges a powered-off node by `Machine.spec.capacity`, `Machine.spec.labels`, and `NodePool.template`.
-3. The controller checks `maxNodes` and `cooldown.scaleUp`, then sets `onp.io/wake-now` on the chosen Machine. The Machine controller sees the annotation and asks the wol-agent to wake the node. If the request is accepted, the Machine moves to `Booting`. If the request fails, the Machine stays in `Off` and the controller retries.
+3. The controller checks `maxNodes` and `cooldown.scaleUp`, then sets `onp.zzzinho.github.io/wake-now` on the chosen Machine. The Machine controller sees the annotation and asks the wol-agent to wake the node. If the request is accepted, the Machine moves to `Booting`. If the request fails, the Machine stays in `Off` and the controller retries.
 4. When the Node becomes Ready, the controller moves the Machine to `Ready`, applies the labels and taints of the pool's template to the Node, and removes any cordon that ONP placed during an earlier scale-down.
 
 The fit check is a simulation, and kube-scheduler makes the actual placement. The fit check does not consider preferred affinity, inter-Pod affinity or anti-affinity, topology spread, host ports, or volume count limits. If a PVC that the Pod uses does not exist yet, ONP wakes no node.
@@ -83,11 +83,11 @@ So a Pod may not land on the node that was woken for it. If the node has been Re
 ### Scale-down
 
 1. When a `Ready` node has no Pods other than DaemonSet and static Pods, the controller checks that it stays empty for `consolidateAfter`. A node that became Ready less than 2 minutes ago and a Machine whose Node is NotReady are not candidates.
-2. The controller checks `minNodes`, `maxConcurrent`, `cooldown.scaleDown`, and `onp.io/do-not-disrupt`.
+2. The controller checks `minNodes`, `maxConcurrent`, `cooldown.scaleDown`, and `onp.zzzinho.github.io/do-not-disrupt`.
 3. It cordons the node (`Draining`) and checks 10 seconds later that the node is still empty. If a Pod arrived before the cordon took effect, ONP does not evict it. ONP removes the cordon that it placed and returns the Machine to `Ready` (`ScaleDownAborted` Event).
 4. It moves the Machine to `ShuttingDown`, and the shutdown-agent powers off the host. When the Node becomes NotReady, the Machine is `Off`.
 
-To power off a node that runs Pods, set `onp.io/drain-now=true` on the Machine. Only this drain removes Pods, through the Eviction API. Unless `drain.force` is set, it does not evict Pods with `onp.io/do-not-disrupt` or Pods without a controller (Pods that nothing creates again, such as one made with `kubectl run`). It does evict Pods with an `emptyDir` volume, and the data in that volume is lost. If you set the annotation while an automatic scale-down is in progress, the drain is yours from then on.
+To power off a node that runs Pods, set `onp.zzzinho.github.io/drain-now=true` on the Machine. Only this drain removes Pods, through the Eviction API. Unless `drain.force` is set, it does not evict Pods with `onp.zzzinho.github.io/do-not-disrupt` or Pods without a controller (Pods that nothing creates again, such as one made with `kubectl run`). It does evict Pods with an `emptyDir` volume, and the data in that volume is lost. If you set the annotation while an automatic scale-down is in progress, the drain is yours from then on.
 
 For the detailed design and failure modes, see [`docs/DESIGN.en.md`](docs/DESIGN.en.md).
 
@@ -121,13 +121,13 @@ The images are tagged `<REGISTRY>/<component>:<TAG>`. `TAG` defaults to the char
 
 ```bash
 # The always-on node that runs the controller and the wol-agent. This label also excludes the node from scale-down.
-kubectl label node <always-on-node> onp.io/always-on=true
+kubectl label node <always-on-node> onp.zzzinho.github.io/always-on=true
 
 # A node that ONP wakes and powers off. The shutdown-agent is placed by this label.
-kubectl label node worker-1 onp.io/managed=true
+kubectl label node worker-1 onp.zzzinho.github.io/managed=true
 ```
 
-> In a pool with `nodeRetention: Delete`, labels that you add to a Node by hand are deleted with the Node when ONP powers it off. Declare `onp.io/managed=true` in `NodePool.spec.template.labels` (or `Machine.spec.labels`) as well. Without it, the shutdown-agent does not run on the node after the next wake, and the next scale-down ends in `Failed` after the shutdown timeout.
+> In a pool with `nodeRetention: Delete`, labels that you add to a Node by hand are deleted with the Node when ONP powers it off. Declare `onp.zzzinho.github.io/managed=true` in `NodePool.spec.template.labels` (or `Machine.spec.labels`) as well. Without it, the shutdown-agent does not run on the node after the next wake, and the next scale-down ends in `Failed` after the shutdown timeout.
 
 ### 3. Install with Helm
 
@@ -143,7 +143,7 @@ helm install onp ./charts/onp -n onp-system \
 
 The chart pulls images from `<image.registry>/<image.repository>/<component>:<tag>`. Set both values so that they form the same path as `REGISTRY` in step 1. The default (`ghcr.io/zzzinho`) has no published images. If your registry requires authenticated pulls, you must add an imagePullSecret to the Pods yourself.
 
-After the installation, check that the controller and the wol-agent are Running. The shutdown-agent runs only while a node with `onp.io/managed=true` is on.
+After the installation, check that the controller and the wol-agent are Running. The shutdown-agent runs only while a node with `onp.zzzinho.github.io/managed=true` is on.
 
 ```bash
 kubectl -n onp-system get deploy,ds,pods
@@ -152,7 +152,7 @@ kubectl -n onp-system get deploy,ds,pods
 ### 4. Write a NodePool and a Machine
 
 ```yaml
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: NodePool
 metadata:
   name: edge
@@ -160,9 +160,9 @@ spec:
   minNodes: 0                    # scale-down floor (ONP does not wake nodes to reach it)
   maxNodes: 5                    # nodes that may be powered on at most (unlimited if omitted)
   machineSelector:
-    matchLabels: { onp.io/pool: edge }
+    matchLabels: { onp.zzzinho.github.io/pool: edge }
   template:
-    labels: { onp.io/pool: edge }  # labels for the woken Node, also used in the fit check
+    labels: { onp.zzzinho.github.io/pool: edge }  # labels for the woken Node, also used in the fit check
   disruption:
     consolidationPolicy: WhenEmpty
     consolidateAfter: 5m         # no automatic scale-down if unset
@@ -175,11 +175,11 @@ spec:
     force: false
   nodeRetention: Retain
 ---
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: Machine
 metadata:
   name: worker-1
-  labels: { onp.io/pool: edge }  # must match the machineSelector of the pool above
+  labels: { onp.zzzinho.github.io/pool: edge }  # must match the machineSelector of the pool above
 spec:
   nodeName: worker-1             # name of the Node that this Machine maps to
   capacity: { cpu: "8", memory: 32Gi }  # capacity used in the fit check while the node is off
@@ -203,7 +203,7 @@ While the pool's node is off, create a Pod that requires the pool. The node wake
 
 ```bash
 kubectl run demo --image=nginx \
-  --overrides='{"spec":{"nodeSelector":{"onp.io/pool":"edge"}}}'
+  --overrides='{"spec":{"nodeSelector":{"onp.zzzinho.github.io/pool":"edge"}}}'
 kubectl get machines -w          # Off → Booting → Ready
 ```
 
@@ -212,8 +212,8 @@ Delete the Pod. After `consolidateAfter` and a settling time of 2 minutes, the n
 You can also trigger both by hand.
 
 ```bash
-kubectl annotate machine worker-1 onp.io/wake-now=true    # wake
-kubectl annotate machine worker-1 onp.io/drain-now=true   # drain, then power off
+kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true    # wake
+kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true   # drain, then power off
 ```
 
 The `demo` Pod above has no controller, so a drain does not evict it. Delete it before you try the power-off.
@@ -233,11 +233,11 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `disruption.maxConcurrent` | NodePool | Number of nodes in the pool that ONP drains at the same time. Default 1. |
 | `cooldown.scaleUp` / `cooldown.scaleDown` | NodePool | Minimum interval between wake / power-off decisions in the pool. Uses the same duration format as `consolidateAfter`. |
 | `drain.timeoutSeconds` | NodePool | If a drain does not finish within this time, ONP stops it, removes the cordon that ONP placed, and returns the Machine to `Ready` (`DrainTimeout` Event). Default 300. **Must be at least 20.** A drain waits 10 seconds after the cordon and then checks every 10 seconds, so with a shorter timeout ONP could not power off even an empty node. A value below 20 that was stored by a version without validation is treated as 20. Real evictions take time, so set a larger value. |
-| `drain.force` | NodePool | If `true`, a drain started with `onp.io/drain-now=true` also evicts Pods with `onp.io/do-not-disrupt` and Pods without a controller. Nothing creates a Pod without a controller again. ONP still respects PDBs. Automatic scale-down evicts no Pods, whatever this value is. Default `false`. |
+| `drain.force` | NodePool | If `true`, a drain started with `onp.zzzinho.github.io/drain-now=true` also evicts Pods with `onp.zzzinho.github.io/do-not-disrupt` and Pods without a controller. Nothing creates a Pod without a controller again. ONP still respects PDBs. Automatic scale-down evicts no Pods, whatever this value is. Default `false`. |
 | `nodeRetention` | NodePool | If `Delete`, ONP deletes the Node object of a node that it powered off, and the kubelet registers it again on the next boot. ONP does not delete the Node of a node that went down for a reason outside ONP, of a `Failed` Machine, or of a node that a cluster operator marked with a cordon, do-not-disrupt, or always-on. Node labels that you added by hand are deleted with the Node, so declare them in `template.labels` or `Machine.spec.labels`. Default `Retain`. |
-| `template.labels` / `template.taints` | NodePool | Applied when a woken Node becomes Ready. `Machine.spec.labels` overrides the same key. ONP does not apply `onp.io/always-on`. A taint needs a non-empty key and an effect of `NoSchedule`, `PreferNoSchedule`, or `NoExecute`. |
-| `onp.io/always-on=true` | Node label | Excludes the node from scale-down. The controller and the wol-agent are placed on it. |
-| `onp.io/do-not-disrupt=true` | Node / Pod annotation | On a Node, it excludes the node from automatic scale-down. On a Pod, ONP treats the Pod's node as not empty, and a manual drain does not remove the Pod either (unless `force` is set). The same applies to a Pod without a controller, even without this annotation. |
+| `template.labels` / `template.taints` | NodePool | Applied when a woken Node becomes Ready. `Machine.spec.labels` overrides the same key. ONP does not apply `onp.zzzinho.github.io/always-on`. A taint needs a non-empty key and an effect of `NoSchedule`, `PreferNoSchedule`, or `NoExecute`. |
+| `onp.zzzinho.github.io/always-on=true` | Node label | Excludes the node from scale-down. The controller and the wol-agent are placed on it. |
+| `onp.zzzinho.github.io/do-not-disrupt=true` | Node / Pod annotation | On a Node, it excludes the node from automatic scale-down. On a Pod, ONP treats the Pod's node as not empty, and a manual drain does not remove the Pod either (unless `force` is set). The same applies to a Pod without a controller, even without this annotation. |
 
 ### Machine input validation
 
@@ -261,13 +261,15 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `controller.replicas` / `controller.leaderElect` | `1` / `false` | To run more than one replica, also set `leaderElect: true`. |
 | `wolAgent.auth.enabled` | `true` | Bearer token authentication between the controller and the wol-agent. The chart creates the token Secret and keeps it across upgrades. |
 | `wolAgent.auth.existingSecret` | `""` | Use this for a Secret that you created yourself (key `token`). Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set this value there. |
-| `shutdownAgent.nodeSelector` | `onp.io/managed: "true"` | Nodes that run the shutdown-agent. |
-| `placement.nodeSelector` | `onp.io/always-on: "true"` | Nodes that run the controller and the wol-agent. |
+| `shutdownAgent.nodeSelector` | `onp.zzzinho.github.io/managed: "true"` | Nodes that run the shutdown-agent. |
+| `placement.nodeSelector` | `onp.zzzinho.github.io/always-on: "true"` | Nodes that run the controller and the wol-agent. |
 | `namespace.create` | `false` | If `true`, the chart creates the namespace and adds the PSA label (`namespace.podSecurityEnforce`, default `privileged`). In this case, install without `--create-namespace`. |
 
 All values are in [`charts/onp/values.yaml`](charts/onp/values.yaml).
 
 ### Upgrading
+
+If you upgrade from 0.9.0 or earlier, follow [the API group name procedure](#upgrading-from-090-or-earlier-the-api-group-name) instead of the commands below.
 
 ```bash
 helm upgrade onp ./charts/onp -n onp-system \
@@ -282,35 +284,116 @@ Helm does not update the CRDs in `crds/` during `helm upgrade`. It installs them
 
 If you deploy with Argo CD, it syncs `crds/` too, so you do not apply the CRDs separately. The CRDs carry `argocd.argoproj.io/sync-options: Prune=false`, so Argo CD does not prune them even if you switch to a revision without the CRD files. (Deleting the CRDs would delete every Machine and NodePool.)
 
+#### Upgrading from 0.9.0 or earlier: the API group name
+
+The API group and the prefix of ONP's labels and annotations changed from `onp.io` to `onp.zzzinho.github.io`. The project does not own the `onp.io` domain. The new version does not read the old names, and existing Machines and NodePools do not move over by themselves. Do not use `helm upgrade` for this upgrade. `helm upgrade` does not install the new CRDs in `crds/`.
+
+Keep the order. The old and new controllers use different Lease names for leader election, so they do not block each other. Create the new objects only after you remove the old ONP. While both CRDs exist, `machines` is ambiguous, so write the group too, as in `machines.onp.io`. The examples use the namespace `onp-system` and the release name `onp`. You need `kubectl`, `jq`, and the new version of the repository.
+
+**1. Back up and generate the new manifests.**
+
+```bash
+kubectl get nodepools.onp.io -o yaml > onp-old-nodepools.yaml
+kubectl get machines.onp.io -o yaml > onp-old-machines.yaml
+helm get values onp -n onp-system -o yaml > onp-values.yaml
+
+for kind in nodepools machines; do
+  kubectl get "$kind.onp.io" -o json | jq '{apiVersion: "v1", kind: "List", items: [.items[]
+    | {apiVersion: "onp.zzzinho.github.io/v1alpha1", kind,
+       metadata: ({name: .metadata.name, labels: .metadata.labels} | with_entries(select(.value != null))),
+       spec}]}' \
+    | sed 's#"onp\.io/managed"#"onp.zzzinho.github.io/managed"#g' > "onp-new-$kind.json"
+done
+```
+
+Status and annotations do not move. ONP does not read labels and taints that you chose, such as `onp.io/pool`, so keep them. If you keep the manifests in Git, only prepare new files with `apiVersion` and `onp.io/managed` changed, and roll them out in step 5. Before the new CRDs are installed, applying them fails. If `onp-values.yaml` has `onp.io/` keys, change them to the new name.
+
+With 0.8.6 or earlier, you may have values that the new CRDs reject. Find them now with `./scripts/check-existing-objects.sh` and fix `onp-new-*.json`. The script only reads. Run it before you install the new CRDs.
+
+**2. Wake every node with the old ONP.** Turn off automatic scale-down first.
+
+```bash
+kubectl get nodepools.onp.io -o name \
+  | xargs -I{} kubectl patch {} --type=merge -p '{"spec":{"disruption":{"consolidateAfter":null}}}'
+kubectl annotate machines.onp.io --all onp.io/wake-now=true --overwrite
+kubectl get machines.onp.io -w   # until all are Ready
+```
+
+In 0.8.6 or earlier, a `Failed` Machine ignores `wake-now`. Do not wait for such a Machine, or for a node that never comes up. Go on to step 3.
+
+With the nodes on, the old controller lifts its own cordons, and the Nodes of `nodeRetention: Delete` pools register again. If you move while a node is off, the new ONP reads the old cordon marker as an operator's cordon and does not wake that node. The record of a deleted Node (`status.lastNode`) is lost too, so a Pod that selects a kubelet label such as `kubernetes.io/os` does not wake it.
+
+**3. Add the new keys next to the old ones.** Do not remove the old keys yet. The new ONP reads only the new keys, so if you miss one, it can drain an always-on node.
+
+```bash
+kubectl label node -l onp.io/always-on=true onp.zzzinho.github.io/always-on=true
+kubectl label node -l onp.io/managed=true onp.zzzinho.github.io/managed=true
+
+kubectl get nodes -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/do-not-disrupt"] == "true") | .metadata.name' \
+  | while read -r node; do kubectl annotate node "$node" onp.zzzinho.github.io/do-not-disrupt=true; done
+
+kubectl get pods -A -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/do-not-disrupt"] == "true") | "\(.metadata.namespace) \(.metadata.name)"' \
+  | while read -r ns pod; do kubectl annotate pod -n "$ns" "$pod" onp.zzzinho.github.io/do-not-disrupt=true; done
+```
+
+Add the new annotation to Pod templates, such as those of Deployments, too. Otherwise a recreated Pod loses the protection.
+
+**4. Remove the old ONP and install the new version.** Prepare the images of the new version first. If you build them yourself, use a tag that the old images do not have. If you reuse a tag, a node that already has the image runs the old binary, which cannot read the new objects.
+
+```bash
+make docker-push REGISTRY=<your-registry>/onp TAG=<new-tag>
+
+helm uninstall onp -n onp-system --wait
+kubectl -n onp-system get pods   # no old ONP Pods
+
+helm install onp ./charts/onp -n onp-system -f onp-values.yaml --set-string image.tag=<new-tag>
+```
+
+`onp-values.yaml` has the values that you saved in step 1. `helm uninstall` keeps the old CRDs and objects. If you installed with `namespace.create: true`, `helm uninstall` also deletes the namespace and the Secrets in it, so back them up first.
+
+If a node that you could not wake in step 2 still has ONP's cordon, rename the marker after you remove the old ONP. The new ONP lifts the cordon when it wakes the node.
+
+```bash
+kubectl get nodes -o json \
+  | jq -r '.items[] | select(.metadata.annotations["onp.io/cordoned-by-onp"] != null) | .metadata.name' \
+  | while read -r node; do
+      kubectl annotate node "$node" onp.zzzinho.github.io/cordoned-by-onp=true onp.io/cordoned-by-onp-
+    done
+```
+
+A node that you could not wake in a `nodeRetention: Delete` pool has no Node. If you need it, wake it once by setting `onp.zzzinho.github.io/wake-now=true` on the new Machine.
+
+**5. Create the new objects.** Create the NodePools first. ONP applies the pool template to the Node when the Machine becomes `Ready`. Roll out the manifests that you keep in Git now too. Check that `consolidateAfter` has the value from before step 2. Without a value, automatic scale-down does not run.
+
+```bash
+kubectl apply --dry-run=server -f onp-new-nodepools.json -f onp-new-machines.json
+kubectl apply -f onp-new-nodepools.json
+kubectl apply -f onp-new-machines.json
+kubectl get machines.onp.zzzinho.github.io
+```
+
+If the Node is Ready, the new Machine becomes `Ready` without a power command. Otherwise it starts as `Off`.
+
+**6. Check the result, then remove the old things.** Deleting the old CRDs also deletes every old Machine and NodePool. If the `nodeSelector` or affinity of a workload, or the kubelet's `--node-labels`, uses `onp.io/managed` or `onp.io/always-on`, change it to the new name first. Otherwise those Pods stay Pending, or a Node that registers again does not have the new label.
+
+```bash
+kubectl label node --all onp.io/always-on- onp.io/managed-
+kubectl annotate node --all onp.io/do-not-disrupt- onp.io/cordoned-by-onp-
+kubectl annotate pods -A --all onp.io/do-not-disrupt-
+kubectl delete crd machines.onp.io nodepools.onp.io
+kubectl -n onp-system delete lease onp-controller.onp.io --ignore-not-found
+```
+
+Remove the old annotation from Pod templates too.
+
+**If you deploy with Argo CD**, sync the new revision with the new image tag instead of the `helm` commands in step 4. If your NodePools are in Git, make the change of step 2 on the old objects in Git. Leave the new Machines and NodePools out of this sync, and add them in step 5 after all old ONP Pods are gone. The old CRDs have `Prune=false`, so they stay. If another Application manages the old objects, it may prune them, so take the backup of step 1 first.
+
 #### Upgrading from 0.9.0 or earlier: Pods that a drain evicts
 
 - Automatic scale-down does not evict Pods. Up to 0.9.0, ONP evicted a Pod that arrived after ONP chose an empty node and before the cordon took effect, and then powered off the node. Now ONP records a `ScaleDownAborted` Event and returns the Machine to `Ready`.
 - Unless `drain.force` is set, a manual drain does not evict Pods without a controller either. A node with such a Pod stays on, and the Machine returns to `Ready` after the drain timeout. To power off the node as before, delete the Pod first or set `drain.force: true`.
-- A Machine that is `Draining` at the moment of the upgrade has no record of who started the drain. If its node has Pods, ONP does not evict them and returns the Machine to `Ready`. If it was a manual drain, set `onp.io/drain-now=true` again.
-- 0.9.0 used `onp.io/drain-now=true` for automatic scale-down too. The new version reads this value on a Machine that is still `Ready` as a request from an operator. 0.9.0 normally acts on it at once. If the controller was stopped, look for the value with `kubectl get machines -o yaml` and remove it before the upgrade.
-
-#### Upgrading from 0.8.6 or earlier: input validation
-
-From 0.9.0, the CRD schemas validate the values in the configuration table and the "Machine input validation" table above, and `kubectl apply` rejects a value that breaks a rule. Applying the new CRDs does not change or delete objects that are already stored. However, how the API server validates an update to an object that breaks a rule depends on the Kubernetes version. (The controller updates the annotations of Machines and the status of both resources.)
-
-- **1.30 or later.** The API server downgrades validation errors to warnings for the parts that an update leaves unchanged (CRD validation ratcheting). Updates to status, updates that change only annotations, and updates to fields other than the one that breaks the rule all pass. The CEL rules (`minNodes`/`maxNodes`, `power.wol`, `capacity`, `template.taints`) are different. The API server checks such a rule again when the part that the rule is attached to changes. These parts are, in order, `spec`, `spec.power`, `spec.capacity`, and the taint entry. If you edit that part and it still breaks the rule, the update is rejected.
-- **1.29 or earlier.** Ratcheting is off by default (it is alpha in 1.28 and 1.29). For an object that breaks a rule, the API server rejects updates to the object itself, including annotation updates. It also rejects status updates if the object breaks a CEL rule (the four above). If the controller's updates are rejected, the state machine stops, so find and fix these objects with the script below before you apply the new CRDs.
-
-```bash
-./scripts/check-existing-objects.sh   # needs kubectl and jq, and only reads
-```
-
-The script prints one line for each violation in a NodePool or Machine, and exits with 1 if there are any. CI checks that the script and the CRDs reach the same verdict. A stored NodePool with a duration that Go cannot parse, such as `5 minutes`, is a separate problem. It stops the controller from reading the whole NodePool list, regardless of this validation, so fix it first if you have one.
-
-#### Upgrading from 0.8.6 or earlier: `Failed` Machines
-
-Machines that are already `Failed` follow the new rules too. A Machine that stopped on a drain timeout returns to `Ready`. A Machine that failed to wake but whose Node is Ready now also moves to `Ready`.
-
-If a `Failed` Machine still has `onp.io/wake-now`, ONP wakes it right after the upgrade. If you do not want that, find such Machines before the upgrade and remove the annotation (`kubectl annotate machine <name> onp.io/wake-now-`).
-
-```bash
-kubectl get machines -o json | jq -r '.items[] | select(.status.state == "Failed" and .metadata.annotations["onp.io/wake-now"] == "true") | .metadata.name'
-```
 
 ## Observability
 
@@ -341,7 +424,7 @@ Some Events report a condition that the controller finds again on every check (`
   - First look at the Pod's Events with `kubectl describe pod <name>`. They say why ONP did not wake a node.
     - `NoFittingMachine`: there is no Machine to wake for this Pod. The Event gives the reason for each Machine, up to five of them: a resource that is too small, a label or taint that does not match, a PVC that does not exist, already on, or `Failed`.
     - `ScaleUpBlocked`: a Machine fits, but its pool is at `maxNodes`.
-    - `ScaleUpFutile`: the woken node was free but the Pod did not land on it, and there is no other Machine to wake or to wait for. For a Machine that was woken in vain, the Event gives the time until which ONP does not wake it again. For the other Machines, it gives the reason why they cannot be woken. It names up to five Machines in all. Find the cause in the Pod's `FailedScheduling` Event (an unbound PVC, topology spread, or inter-Pod affinity, for example) and fix it. To wake a node before that time, recreate the Pod or set `onp.io/wake-now` on a Machine.
+    - `ScaleUpFutile`: the woken node was free but the Pod did not land on it, and there is no other Machine to wake or to wait for. For a Machine that was woken in vain, the Event gives the time until which ONP does not wake it again. For the other Machines, it gives the reason why they cannot be woken. It names up to five Machines in all. Find the cause in the Pod's `FailedScheduling` Event (an unbound PVC, topology spread, or inter-Pod affinity, for example) and fix it. To wake a node before that time, recreate the Pod or set `onp.zzzinho.github.io/wake-now` on a Machine.
   - If the wake request itself fails (the wol-agent is unreachable or the token does not match, for example), the Machine stays in `Off` and you see a `PowerOnFailed` Event. The controller retries every 15 seconds. (`PowerOnFailed` for the same error is sent every 5 minutes.) If the request still fails when `controller.powerOnRetryTimeout` (default 30 minutes) has passed since the first failure of this wake, the controller moves the Machine to `Failed` (reason `PowerOnTimeout`) and removes wake-now. The last error stays in the message of the `PowerOnSucceeded` condition.
   - Check that WoL is enabled on the NIC (`ethtool <nic> | grep Wake-on` shows `g`). This setting can be lost after a reboot, so make it persistent on the host.
   - Check that the node that runs the wol-agent and the target node are on the same L2 segment.
@@ -349,15 +432,15 @@ Some Events report a condition that the controller finds again on every check (`
   - It does not matter if the node blocks ICMP. ONP judges by Node Ready, not by ping.
 - **Pods are not scheduled on a woken node**
   - Check that the Node has the labels that the Pod requires. ONP adds only the labels that you declare in `template.labels` and `Machine.spec.labels`, and does not remove labels that you added by hand.
-  - If the node is still cordoned, check who cordoned it. ONP removes only a cordon that it placed itself (`onp.io/cordoned-by-onp` annotation).
+  - If the node is still cordoned, check who cordoned it. ONP removes only a cordon that it placed itself (`onp.zzzinho.github.io/cordoned-by-onp` annotation).
 - **`CapacityDrift` warning**: `Machine.spec.capacity` differs from the allocatable that the Node reports. ONP does not correct it. Check `kubectl get node <name> -o jsonpath='{.status.allocatable}'` and update the spec to match.
   - ONP compares native resources such as cpu and memory when a woken node becomes Ready. On the same machine, memory varies by a few Ki from boot to boot, so ONP does not warn about a difference of up to 1Mi.
   - ONP compares extended resources such as `nvidia.com/gpu` when the node enters `Draining`, because device plugins register after the Node becomes Ready. This warning means that the device never appeared while the node was on, or that the number differs. The fit check trusts the extended resources that you declare, so a Pod that requests a device the Machine cannot provide may wake it. If that Pod does not land on the node, the `ScaleUpFutile` rule makes the wakes less frequent.
 - **Automatic scale-down does not happen**
   - Check that `disruption.consolidationPolicy: WhenEmpty` and `consolidateAfter` are both set.
-  - If `minNodes` or `maxConcurrent` blocks it, the `ScaleDownBlocked` Event gives the reason. `onp.io/always-on`, `onp.io/do-not-disrupt`, and `cooldown.scaleDown` block it without an Event.
+  - If `minNodes` or `maxConcurrent` blocks it, the `ScaleDownBlocked` Event gives the reason. `onp.zzzinho.github.io/always-on`, `onp.zzzinho.github.io/do-not-disrupt`, and `cooldown.scaleDown` block it without an Event.
   - If a Pod arrives on a node that ONP is about to power off, ONP records a `ScaleDownAborted` Event and returns the Machine to `Ready`. This is not a failure, so `onp_drain_failure_total` does not count it. ONP powers off the node after it has been empty for `consolidateAfter` again.
-- **The shutdown-agent does not run**: check that the node has `onp.io/managed=true` and that the namespace allows privileged Pods.
+- **The shutdown-agent does not run**: check that the node has `onp.zzzinho.github.io/managed=true` and that the namespace allows privileged Pods.
 - **A Machine is `Failed`**: find the reason in the `Ready` condition in `kubectl describe machine <name>`, and fix the cause. Do not edit the status by hand.
 
   | reason | What ONP does on its own | What to check |
@@ -366,16 +449,16 @@ Some Events report a condition that the controller finds again on every check (`
   | `TemplateRejected` | ONP applies the template again every minute, and moves the Machine to `Ready` when the Node accepts it. If the Node goes down, ONP moves the Machine to `Off`. | The `template.labels`, `template.taints`, and `Machine.spec.labels` values named in the Event message |
   | `ShutdownTimeout` | If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`. Otherwise it waits, because the node may be on with only its network cut off. | Whether the shutdown-agent runs on the node, and whether the host is actually on |
 
-  After you fix the cause, wake the node again with `onp.io/wake-now`, whatever the reason. If the Node is Ready, ONP adopts it as `Ready`. If not, ONP powers it on. ONP removes its own cordon when the Machine becomes `Ready`, and leaves a cluster operator's cordon in place.
+  After you fix the cause, wake the node again with `onp.zzzinho.github.io/wake-now`, whatever the reason. If the Node is Ready, ONP adopts it as `Ready`. If not, ONP powers it on. ONP removes its own cordon when the Machine becomes `Ready`, and leaves a cluster operator's cordon in place.
 
   ```bash
-  kubectl annotate machine worker-1 onp.io/wake-now=true
+  kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true
   ```
 
-  If you set `onp.io/drain-now` on a `Failed` Machine, ONP records a `DrainRefused` Event and removes the annotation.
+  If you set `onp.zzzinho.github.io/drain-now` on a `Failed` Machine, ONP records a `DrainRefused` Event and removes the annotation.
 
   A Machine that moved to `Failed` with `BootTimeout` or `PowerOnTimeout` keeps its `maxNodes` slot only for `bootTimeout`. If the node comes up after that, even because you powered it on by hand, it and other Machines woken in the meantime can exceed `maxNodes` together. ONP never powers off a node merely because the pool is over the limit. Check how many nodes in the pool are on before you power on a node by hand or set `wake-now`.
-- **You see a `DrainTimeout` Event**: the drain did not finish within `drain.timeoutSeconds`, so ONP did not power off the node and returned the Machine to `Ready`. The messages of the Event and of the `DrainSucceeded` condition list up to three Pods that remained on the node, each with a reason: no controller, `onp.io/do-not-disrupt`, still terminating, or eviction not granted (check the PodDisruptionBudget). For the first two, delete the Pod or use `drain.force`. Automatic scale-down does not choose this node again while a Pod remains.
+- **You see a `DrainTimeout` Event**: the drain did not finish within `drain.timeoutSeconds`, so ONP did not power off the node and returned the Machine to `Ready`. The messages of the Event and of the `DrainSucceeded` condition list up to three Pods that remained on the node, each with a reason: no controller, `onp.zzzinho.github.io/do-not-disrupt`, still terminating, or eviction not granted (check the PodDisruptionBudget). For the first two, delete the Pod or use `drain.force`. Automatic scale-down does not choose this node again while a Pod remains.
 
 - **New CRD fields do not appear after an upgrade**: see [Upgrading](#upgrading). If the output of `kubectl explain` is out of date, delete `~/.kube/cache` and check again.
 
@@ -392,7 +475,7 @@ ONP does not do the following:
 Current limits:
 
 - Wake-on-LAN is the only power-on implementation. The `PowerProvider` interface leaves room for IPMI and Redfish, but neither is implemented. Power-off always goes through the shutdown-agent.
-- ONP does not automatically retry a Machine that failed to wake. If its Node does not become Ready late, wake it again with `onp.io/wake-now`.
+- ONP does not automatically retry a Machine that failed to wake. If its Node does not become Ready late, wake it again with `onp.zzzinho.github.io/wake-now`.
 - The record of nodes that a Pod did not land on is separate for each Pod. If Pods that cannot land appear at different times, ONP wakes nodes separately for each of them. This includes the Pods that a CronJob creates.
 - WoL is a protocol without a response, so ONP cannot tell why a node did not come up (the packet did not arrive, a BIOS setting, or a boot failure).
 

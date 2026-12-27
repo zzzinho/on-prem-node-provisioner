@@ -21,12 +21,12 @@ import (
 )
 
 // retentionPool is a NodePool selecting the "node-a" Machine (labelled
-// onp.io/pool=edge) with the given nodeRetention; "" leaves the field unset.
+// onp.zzzinho.github.io/pool=edge) with the given nodeRetention; "" leaves the field unset.
 func retentionPool(name string, retention v1alpha1.NodeRetentionPolicy) *v1alpha1.NodePool {
 	return &v1alpha1.NodePool{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: v1alpha1.NodePoolSpec{
-			MachineSelector: metav1.LabelSelector{MatchLabels: map[string]string{"onp.io/pool": "edge"}},
+			MachineSelector: metav1.LabelSelector{MatchLabels: map[string]string{"onp.zzzinho.github.io/pool": "edge"}},
 			NodeRetention:   retention,
 		},
 	}
@@ -36,7 +36,7 @@ func retentionPool(name string, retention v1alpha1.NodeRetentionPolicy) *v1alpha
 // (reasonPoweredOff when ONP powered it off, reasonNodeLost when it was lost).
 func offMachine(reason string, annotations map[string]string) *v1alpha1.Machine {
 	m := machine(v1alpha1.MachineStateOff, annotations)
-	m.Labels = map[string]string{"onp.io/pool": "edge"}
+	m.Labels = map[string]string{"onp.zzzinho.github.io/pool": "edge"}
 	setCondition(m, v1alpha1.ConditionReady, metav1.ConditionFalse, reason, "test")
 	if reason == reasonPoweredOff {
 		// After the fixtures' Node timestamps, which are zero unless a test sets them.
@@ -57,7 +57,7 @@ func poweredOffNode() *corev1.Node {
 	n.Spec.Unschedulable = true
 	n.Spec.Taints = []corev1.Taint{
 		{Key: "node.kubernetes.io/unreachable", Effect: corev1.TaintEffectNoExecute},
-		{Key: "onp.io/on-demand", Value: "true", Effect: corev1.TaintEffectPreferNoSchedule},
+		{Key: "onp.zzzinho.github.io/on-demand", Value: "true", Effect: corev1.TaintEffectPreferNoSchedule},
 	}
 	n.Status.Allocatable = corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("12"),
@@ -112,8 +112,8 @@ func TestReconcileOffDeletesNodeAfterONPPowerOff(t *testing.T) {
 	if snap.Labels["nvidia.com/gpu.product"] != "RTX-3050" {
 		t.Errorf("snapshot labels = %v, want the Node's labels", snap.Labels)
 	}
-	if len(snap.Taints) != 1 || snap.Taints[0].Key != "onp.io/on-demand" {
-		t.Errorf("snapshot taints = %v, want only onp.io/on-demand (lifecycle taints dropped)", snap.Taints)
+	if len(snap.Taints) != 1 || snap.Taints[0].Key != "onp.zzzinho.github.io/on-demand" {
+		t.Errorf("snapshot taints = %v, want only onp.zzzinho.github.io/on-demand (lifecycle taints dropped)", snap.Taints)
 	}
 	if got := snap.Allocatable[corev1.ResourceCPU]; got.Cmp(resource.MustParse("12")) != 0 {
 		t.Errorf("snapshot allocatable cpu = %s, want 12", got.String())
@@ -404,7 +404,7 @@ func reconcileRequest() reconcile.Request {
 func TestStandInNodeFit(t *testing.T) {
 	t.Parallel()
 
-	m := scaleMachine("node-a", map[string]string{"onp.io/pool": "edge"}, "8", "16Gi", v1alpha1.MachineStateOff)
+	m := scaleMachine("node-a", map[string]string{"onp.zzzinho.github.io/pool": "edge"}, "8", "16Gi", v1alpha1.MachineStateOff)
 	m.Spec.Labels = map[string]string{"zone": "rack-1"}
 	m.Status.LastNode = &v1alpha1.NodeSnapshot{
 		Labels: map[string]string{"kubernetes.io/os": "linux", "nvidia.com/gpu.product": "RTX-3050", "zone": "stale"},
@@ -466,7 +466,7 @@ func TestStandInNodeDoesNotCountDaemonSetsTwice(t *testing.T) {
 func TestScaleUpWakesMachineWithDeletedNodeBySnapshot(t *testing.T) {
 	t.Parallel()
 
-	lbls := map[string]string{"onp.io/pool": "edge"}
+	lbls := map[string]string{"onp.zzzinho.github.io/pool": "edge"}
 	m := scaleMachine("node-a", lbls, "8", "16Gi", v1alpha1.MachineStateOff)
 	m.Status.LastNode = &v1alpha1.NodeSnapshot{Labels: map[string]string{"nvidia.com/gpu.product": "RTX-3050"}}
 	pod := pendingPod("1", "1Gi", true)
@@ -623,7 +623,7 @@ func TestPowerOffTimeStampedOnOffClearedOnReady(t *testing.T) {
 	t.Parallel()
 
 	m := machine(v1alpha1.MachineStateShuttingDown, nil)
-	m.Labels = map[string]string{"onp.io/pool": "edge"}
+	m.Labels = map[string]string{"onp.zzzinho.github.io/pool": "edge"}
 	f := newFixture(t, retentionPool("edge", v1alpha1.NodeRetentionRetain))
 	start := metav1.NewTime(f.clock.Now().Add(-time.Minute))
 	m.Status.ShutdownStartTime = &start

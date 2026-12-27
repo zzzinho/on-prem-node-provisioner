@@ -70,7 +70,7 @@ type ShutdownReconciler struct {
 	issuedFor time.Time
 }
 
-// +kubebuilder:rbac:groups=onp.io,resources=machines,verbs=get;list;watch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=machines,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile powers the node off once per ShuttingDown episode of its Machine. A

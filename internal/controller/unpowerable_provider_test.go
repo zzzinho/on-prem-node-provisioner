@@ -149,7 +149,7 @@ func TestUnpowerableWakeDoesNotHoldBackOtherMachines(t *testing.T) {
 			cpu := &v1alpha1.NodePool{
 				ObjectMeta: metav1.ObjectMeta{Name: "cpu"},
 				Spec: v1alpha1.NodePoolSpec{
-					MachineSelector: metav1.LabelSelector{MatchLabels: map[string]string{"onp.io/pool": "cpu"}},
+					MachineSelector: metav1.LabelSelector{MatchLabels: map[string]string{"onp.zzzinho.github.io/pool": "cpu"}},
 				},
 			}
 			f := newUnpowerableFixture(t, nil,
@@ -158,7 +158,7 @@ func TestUnpowerableWakeDoesNotHoldBackOtherMachines(t *testing.T) {
 				pendingPod("1", "1Gi", true),
 				unpowerableWake("stuck", "redfish"),
 				notReadyNode("stuck"),
-				scaleMachine("healthy", map[string]string{"onp.io/pool": tt.healthyPool}, "4", "8Gi", v1alpha1.MachineStateOff),
+				scaleMachine("healthy", map[string]string{"onp.zzzinho.github.io/pool": tt.healthyPool}, "4", "8Gi", v1alpha1.MachineStateOff),
 				notReadyNode("healthy"),
 			)
 
@@ -184,7 +184,7 @@ func TestUnpowerableWakeHoldsMaxNodesSlotUntilRetryTimeout(t *testing.T) {
 		pendingPod("1", "1Gi", true),
 		unpowerableWake("stuck", "ilo"),
 		notReadyNode("stuck"),
-		scaleMachine("healthy", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+		scaleMachine("healthy", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 		notReadyNode("healthy"),
 	)
 
@@ -221,7 +221,7 @@ func TestUnpowerableWakeHoldsMaxNodesSlotUntilRetryTimeout(t *testing.T) {
 func TestBootingResendToUnpowerableProviderCountsAsError(t *testing.T) {
 	t.Parallel()
 
-	m := scaleMachine("m", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateBooting)
+	m := scaleMachine("m", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateBooting)
 	m.Spec.Power.Provider = "amt"
 	start := metav1.NewTime(scaleUpBase.Add(-time.Minute))
 	m.Status.BootStartTime = &start

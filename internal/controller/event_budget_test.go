@@ -246,7 +246,7 @@ func TestEventsReachAPIServerThroughLongFailures(t *testing.T) {
 				pendingPod("1", "1Gi", true),
 				wakingMachine("failing"),
 				notReadyNode("failing"),
-				scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+				scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 			)
 			rec := newCorrelatedRecorder(t, f.cl.Scheme(), f.clock)
 			f.machines.Recorder, f.scaleUp.Recorder = rec, rec
@@ -411,7 +411,7 @@ func TestEventsReachAPIServerThroughLongFailures(t *testing.T) {
 			name: "Node template keeps failing to apply until the boot timeout",
 			run: func(t *testing.T) *correlatedRecorder {
 				m := machine(v1alpha1.MachineStateBooting, nil)
-				m.Labels = map[string]string{"onp.io/pool": "edge"}
+				m.Labels = map[string]string{"onp.zzzinho.github.io/pool": "edge"}
 				m.Spec.Labels = map[string]string{v1alpha1.LabelAlwaysOn: "false", "team": "a"}
 				booted := metav1.NewTime(start)
 				m.Status.BootStartTime = &booted

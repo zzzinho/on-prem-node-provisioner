@@ -1,12 +1,12 @@
 # Example Machine — one physical, already-joined node ONP powers on and off.
 # Values here are placeholders; copy and adapt (the MAC and nodeName are yours).
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: Machine
 metadata:
   name: worker-1
   labels:
     # Must match a NodePool.machineSelector to join that pool.
-    onp.io/pool: edge
+    onp.zzzinho.github.io/pool: edge
 spec:
   # The Node.name this Machine maps to (the node must already be joined).
   nodeName: worker-1

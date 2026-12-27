@@ -336,7 +336,7 @@ func newWakeStory(t *testing.T, others ...client.Object) *wakeStory {
 	t.Helper()
 	pod := pendingPod("3", "1Gi", true)
 	pod.UID = "first"
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	objs := append([]client.Object{gpuPool(), pod, scaleMachine("a", gpu, "4", "8Gi", stOff)}, others...)
 	s := &wakeStory{capFixture: newCapFixture(t, objs...), t: t}
 	s.reconcilePod(t)
@@ -351,7 +351,7 @@ func newWakeStory(t *testing.T, others ...client.Object) *wakeStory {
 func TestFutileWake(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	b := func() client.Object { return scaleMachine("b", gpu, "8", "8Gi", stOff) }
 	tests := []struct {
 		name   string
@@ -583,7 +583,7 @@ func TestFutileWakeHoldsEveryPodThatWaited(t *testing.T) {
 func TestScaleUpFutileEvent(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	s := newWakeStory(t, scaleMachine("b", gpu, "8", "8Gi", stOff),
 		scaleMachine("broken", gpu, "8", "8Gi", stFailed), scaleMachine("small", gpu, "2", "8Gi", stOff))
 	start := s.clock.Now()
@@ -648,7 +648,7 @@ func TestWakesOfGonePodForgotten(t *testing.T) {
 func TestNoFittingMachineEvent(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	const head = "Normal NoFittingMachine no Machine to wake for this pod: "
 	tests := []struct {
 		name string
@@ -666,7 +666,7 @@ func TestNoFittingMachineEvent(t *testing.T) {
 					n.Spec.Taints = []corev1.Taint{{Key: "maintenance", Effect: corev1.TaintEffectNoSchedule}}
 				}),
 				scaleMachine("broken", gpu, "8", "8Gi", stFailed),
-				scaleMachine("shared", map[string]string{"onp.io/pool": "gpu", "dup": "yes"}, "8", "8Gi", stOff),
+				scaleMachine("shared", map[string]string{"onp.zzzinho.github.io/pool": "gpu", "dup": "yes"}, "8", "8Gi", stOff),
 				&v1alpha1.NodePool{ObjectMeta: metav1.ObjectMeta{Name: "dup"},
 					Spec: v1alpha1.NodePoolSpec{MachineSelector: metav1.LabelSelector{MatchLabels: map[string]string{"dup": "yes"}}}},
 			},

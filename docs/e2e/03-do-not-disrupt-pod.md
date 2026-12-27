@@ -1,6 +1,6 @@
 # 03 — do-not-disrupt 파드 + drain hard-guard
 
-> **`onp.io/do-not-disrupt: "true"` 파드가 있는 노드는 자동 축소 대상에서 빠지고(노드를 non-empty 로 취급), 수동 drain 을 걸어도 `force=false` 면 그 파드를 evict 하지 않아 노드가 안 비워지고, drain 타임아웃 뒤 uncordon 되어 `Ready` 로 돌아온다.** 보호 파드는 한 번도 안 내려간다.
+> **`onp.zzzinho.github.io/do-not-disrupt: "true"` 파드가 있는 노드는 자동 축소 대상에서 빠지고(노드를 non-empty 로 취급), 수동 drain 을 걸어도 `force=false` 면 그 파드를 evict 하지 않아 노드가 안 비워지고, drain 타임아웃 뒤 uncordon 되어 `Ready` 로 돌아온다.** 보호 파드는 한 번도 안 내려간다.
 
 ## 기능
 
@@ -21,7 +21,7 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
 
    ```bash
    kubectl run guarded --image=nginx --restart=Never \
-     --overrides='{"metadata":{"annotations":{"onp.io/do-not-disrupt":"true"}},
+     --overrides='{"metadata":{"annotations":{"onp.zzzinho.github.io/do-not-disrupt":"true"}},
        "spec":{"nodeName":"worker-1","tolerations":[{"operator":"Exists"}],
        "containers":[{"name":"guarded","image":"nginx",
        "resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}]}}'
@@ -40,7 +40,7 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
 
    ```bash
    kubectl patch nodepool demo --type merge -p '{"spec":{"drain":{"timeoutSeconds":60,"force":false}}}'
-   kubectl annotate machine worker-1 onp.io/drain-now=true --overwrite
+   kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true --overwrite
    kubectl get machine worker-1 -w          # Draining -> (60s) -> Ready
    kubectl get pod guarded -o wide          # 내내 Running
    kubectl get events --field-selector involvedObject.name=worker-1 | grep DrainTimeout

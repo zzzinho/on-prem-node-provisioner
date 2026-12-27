@@ -25,7 +25,7 @@ ONP 는 물리 노드의 전원을 다루므로, 아래 컴포넌트는 침해�
 ### onp-shutdown-agent (privileged DaemonSet)
 
 - `privileged: true` 와 `hostPID: true` 로 실행되고, `nsenter` 로 호스트 PID 1 의 네임스페이스에 들어가 `systemctl poweroff` 를 실행합니다. 이 파드를 장악하면 그 노드의 호스트를 장악한 것과 같습니다.
-- `onp.io/managed=true` 라벨이 붙은, ONP 가 끄는 노드에만 배치됩니다. 항상 켜진 노드에는 뜨지 않아야 합니다.
+- `onp.zzzinho.github.io/managed=true` 라벨이 붙은, ONP 가 끄는 노드에만 배치됩니다. 항상 켜진 노드에는 뜨지 않아야 합니다.
 - Kubernetes API 권한은 Machine `get`/`list`/`watch` 와 Event `create`/`patch` 뿐입니다. Machine 상태를 쓰지 않으며, 자기 노드의 Machine 이 `ShuttingDown` 이 될 때만 전원을 끕니다.
 - 설치 네임스페이스는 Pod Security Admission `privileged` 를 허용해야 합니다. 이 네임스페이스에 다른 워크로드를 두지 마세요.
 

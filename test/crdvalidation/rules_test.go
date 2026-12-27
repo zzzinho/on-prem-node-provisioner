@@ -37,7 +37,7 @@ power:
 `
 
 func TestMachineSpec(t *testing.T) {
-	runSpecCases(t, "onp.io_machines.yaml", "Machine", []specCase{
+	runSpecCases(t, "onp.zzzinho.github.io_machines.yaml", "Machine", []specCase{
 		{name: "필수 필드만 적은 Machine 을 받는다", spec: wolBase},
 		{name: "하이픈으로만 구분한 MAC 을 받는다", spec: `
 nodeName: worker-1
@@ -107,11 +107,11 @@ func manyResources(n int) string {
 
 const poolBase = `
 machineSelector:
-  matchLabels: {onp.io/pool: edge}
+  matchLabels: {onp.zzzinho.github.io/pool: edge}
 `
 
 func TestNodePoolSpec(t *testing.T) {
-	runSpecCases(t, "onp.io_nodepools.yaml", "NodePool", []specCase{
+	runSpecCases(t, "onp.zzzinho.github.io_nodepools.yaml", "NodePool", []specCase{
 		{name: "selector 만 있는 NodePool 을 받는다", spec: poolBase},
 
 		{name: "Go 가 읽는 모든 모양의 duration 을 받는다", spec: poolBase + `

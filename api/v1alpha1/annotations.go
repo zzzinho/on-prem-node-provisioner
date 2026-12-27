@@ -7,7 +7,7 @@ const (
 	// power the node on. The controller treats the annotation as a one-shot
 	// trigger: it removes the annotation once the node reaches Ready so a stale
 	// "true" does not re-wake a node the operator later powers down.
-	AnnotationWakeNow = "onp.io/wake-now"
+	AnnotationWakeNow = "onp.zzzinho.github.io/wake-now"
 
 	// AnnotationWakeNowValue is the value AnnotationWakeNow must hold to trigger
 	// a wake. Any other value (or absence) is treated as "do not wake".
@@ -19,7 +19,7 @@ const (
 	// removes it once the drain starts, so a stale "true" does not re-drain a
 	// node the operator later wakes. Set on a Machine that ONP's automatic
 	// scale-down is already draining, "true" makes that drain the operator's.
-	AnnotationDrainNow = "onp.io/drain-now"
+	AnnotationDrainNow = "onp.zzzinho.github.io/drain-now"
 
 	// AnnotationDrainNowValue is the value an operator sets AnnotationDrainNow to:
 	// drain the node, evicting its pods. AnnotationDrainNowWhenEmpty is the other
@@ -39,7 +39,7 @@ const (
 	// leave an operator's manual cordon untouched. ONP nodes are long-lived
 	// and reused, so a scale-down cordon must be lifted when the node is woken
 	// back into service or a node woken for a pending pod stays unschedulable.
-	AnnotationCordonedByONP = "onp.io/cordoned-by-onp"
+	AnnotationCordonedByONP = "onp.zzzinho.github.io/cordoned-by-onp"
 
 	// AnnotationDoNotDisrupt, set to "true", exempts a workload from ONP's
 	// disruption. On a Node it removes the whole node from automatic scale-down —
@@ -49,7 +49,7 @@ const (
 	// otherwise the drain stalls until it times out and the Machine returns to
 	// Ready, the "never silently lose data" default. It mirrors
 	// Karpenter's karpenter.sh/do-not-disrupt.
-	AnnotationDoNotDisrupt = "onp.io/do-not-disrupt"
+	AnnotationDoNotDisrupt = "onp.zzzinho.github.io/do-not-disrupt"
 
 	// AnnotationDoNotDisruptValue is the value AnnotationDoNotDisrupt must hold to
 	// take effect. Any other value (or absence) means "may disrupt".
@@ -63,7 +63,7 @@ const (
 	// chart pins both there). ONP refuses to drain a Machine backed by such a Node
 	// and never auto-targets it for scale-down, so a Machine declared over it by
 	// mistake cannot take the controller — or the cluster — down with it.
-	LabelAlwaysOn = "onp.io/always-on"
+	LabelAlwaysOn = "onp.zzzinho.github.io/always-on"
 
 	// LabelAlwaysOnValue is the value LabelAlwaysOn must hold to take effect.
 	LabelAlwaysOnValue = "true"

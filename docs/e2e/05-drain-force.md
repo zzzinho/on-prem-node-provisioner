@@ -4,7 +4,7 @@
 
 ## 기능
 
-`NodePool.spec.drain.force` 가 true 면 `MachineReconciler` 의 수동 drain(`onp.io/drain-now=true`)이 `onp.io/do-not-disrupt` 파드와 컨트롤러가 없는 파드도 evict 대상에 포함한다. evict 는 항상 Eviction API 를 거치므로 PodDisruptionBudget 은 그대로 적용된다(직접 Pod delete 아님).
+`NodePool.spec.drain.force` 가 true 면 `MachineReconciler` 의 수동 drain(`onp.zzzinho.github.io/drain-now=true`)이 `onp.zzzinho.github.io/do-not-disrupt` 파드와 컨트롤러가 없는 파드도 evict 대상에 포함한다. evict 는 항상 Eviction API 를 거치므로 PodDisruptionBudget 은 그대로 적용된다(직접 Pod delete 아님).
 
 ## 목적
 
@@ -22,7 +22,7 @@
 
    ```bash
    kubectl run guarded --image=nginx --restart=Never \
-     --overrides='{"metadata":{"annotations":{"onp.io/do-not-disrupt":"true"}},
+     --overrides='{"metadata":{"annotations":{"onp.zzzinho.github.io/do-not-disrupt":"true"}},
        "spec":{"nodeName":"worker-1","tolerations":[{"operator":"Exists"}],
        "containers":[{"name":"guarded","image":"nginx",
        "resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}]}}'
@@ -38,7 +38,7 @@
 3. 수동 drain 트리거 후 evict → poweroff 관찰:
 
    ```bash
-   kubectl annotate machine worker-1 onp.io/drain-now=true --overwrite
+   kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true --overwrite
    kubectl get machine worker-1 -w          # Draining -> ShuttingDown -> Off
    kubectl get pod guarded -w               # Running -> 사라짐(evicted)
    kubectl get events --field-selector involvedObject.name=worker-1 | grep -E 'Draining|PoweringOff'

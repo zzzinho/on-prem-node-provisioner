@@ -31,13 +31,13 @@ func poolMachine(name string, lbls map[string]string, state v1alpha1.MachineStat
 	return m
 }
 
-// gpuPool builds a NodePool selecting Machines labelled onp.io/pool=gpu.
+// gpuPool builds a NodePool selecting Machines labelled onp.zzzinho.github.io/pool=gpu.
 func gpuPool() *v1alpha1.NodePool {
 	return &v1alpha1.NodePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
 		Spec: v1alpha1.NodePoolSpec{
 			MachineSelector: metav1.LabelSelector{
-				MatchLabels: map[string]string{"onp.io/pool": "gpu"},
+				MatchLabels: map[string]string{"onp.zzzinho.github.io/pool": "gpu"},
 			},
 		},
 	}
@@ -62,8 +62,8 @@ func newPoolReconciler(t *testing.T, objs ...client.Object) (*NodePoolReconciler
 func TestNodePoolReconcileAggregatesMembership(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
-	cpu := map[string]string{"onp.io/pool": "cpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
+	cpu := map[string]string{"onp.zzzinho.github.io/pool": "cpu"}
 
 	tests := []struct {
 		name      string
@@ -140,8 +140,8 @@ func TestPoolsForMachineMatchesByLabel(t *testing.T) {
 		labels   map[string]string
 		wantPool bool
 	}{
-		{name: "matching labels enqueue the pool", labels: map[string]string{"onp.io/pool": "gpu"}, wantPool: true},
-		{name: "non-matching labels enqueue nothing", labels: map[string]string{"onp.io/pool": "cpu"}, wantPool: false},
+		{name: "matching labels enqueue the pool", labels: map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, wantPool: true},
+		{name: "non-matching labels enqueue nothing", labels: map[string]string{"onp.zzzinho.github.io/pool": "cpu"}, wantPool: false},
 		{name: "no labels enqueue nothing", labels: nil, wantPool: false},
 	}
 
@@ -191,7 +191,7 @@ func membershipEvents(r *NodePoolReconciler) []string {
 func TestNodePoolMembershipWithLaggingCache(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	stamp := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
 
 	get := func(t *testing.T, cl client.Client) *v1alpha1.NodePool {
@@ -276,7 +276,7 @@ func TestNodePoolMembershipWithLaggingCache(t *testing.T) {
 func TestNodePoolInvalidSelectorReportsEvent(t *testing.T) {
 	pool := gpuPool()
 	pool.Spec.MachineSelector = metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
-		Key: "onp.io/pool", Operator: "Foo", Values: []string{"gpu"},
+		Key: "onp.zzzinho.github.io/pool", Operator: "Foo", Values: []string{"gpu"},
 	}}}
 	r, _ := newPoolReconciler(t, pool)
 

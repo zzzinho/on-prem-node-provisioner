@@ -9,9 +9,9 @@ Images (pulled anonymously from {{ .Values.image.registry }}):
 1) Label your nodes so each ONP component lands where it must:
 
      # always-on nodes (control plane / never power off) host the controller + wol-agent
-     kubectl label node <always-on-node> onp.io/always-on=true
+     kubectl label node <always-on-node> onp.zzzinho.github.io/always-on=true
      # wakeable nodes ONP powers on/off host the shutdown-agent
-     kubectl label node <wakeable-node>  onp.io/managed=true
+     kubectl label node <wakeable-node>  onp.zzzinho.github.io/managed=true
 
    Verify the workloads scheduled:
 
@@ -28,7 +28,7 @@ Images (pulled anonymously from {{ .Values.image.registry }}):
 2) Register a Machine for each WAKEABLE physical node. The Machine is cluster-
    scoped; capacity is the source of truth for fit checks while the node is off:
 
-     apiVersion: onp.io/v1alpha1
+     apiVersion: onp.zzzinho.github.io/v1alpha1
      kind: Machine
      metadata:
        name: worker-1
@@ -45,7 +45,7 @@ Images (pulled anonymously from {{ .Values.image.registry }}):
 
 3) Trigger a manual wake with the annotation:
 
-     kubectl annotate machine worker-1 onp.io/wake-now=true
+     kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true
 
    Follow the lifecycle:
 

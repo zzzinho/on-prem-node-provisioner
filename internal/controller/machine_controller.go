@@ -1,5 +1,5 @@
 // Package controller holds the onp-controller reconcilers. MachineReconciler
-// owns the Machine power lifecycle: it reacts to the onp.io/wake-now annotation,
+// owns the Machine power lifecycle: it reacts to the onp.zzzinho.github.io/wake-now annotation,
 // issues a power-on through the configured PowerProvider, and advances
 // Machine.status.state — the single source of truth — as the backing Node comes
 // up. Every reconcile recomputes state from status, the Node, and the
@@ -174,9 +174,9 @@ type MachineReconciler struct {
 	repeats repeatedEvents
 }
 
-// +kubebuilder:rbac:groups=onp.io,resources=machines,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=onp.io,resources=machines/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools,verbs=get;list;watch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=machines,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=machines/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
@@ -428,7 +428,7 @@ func (r *MachineReconciler) reconcileBooting(ctx context.Context, m *v1alpha1.Ma
 func (r *MachineReconciler) promoteToReady(ctx context.Context, m *v1alpha1.Machine) (ctrl.Result, error) {
 	// A node ONP cordoned during a prior scale-down is being woken back into
 	// service; lift that cordon so it can host pods again. An operator's manual
-	// cordon (no onp.io/cordoned-by-onp marker) is left alone.
+	// cordon (no onp.zzzinho.github.io/cordoned-by-onp marker) is left alone.
 	uncordoned, err := r.uncordonIfONPCordoned(ctx, m.Spec.NodeName)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -1235,7 +1235,7 @@ func mergeTaint(taints []corev1.Taint, t corev1.Taint) ([]corev1.Taint, bool) {
 	return append(taints, t), true
 }
 
-// cordon marks the Node unschedulable, stamping the onp.io/cordoned-by-onp marker so
+// cordon marks the Node unschedulable, stamping the onp.zzzinho.github.io/cordoned-by-onp marker so
 // a later uncordon can tell ONP's cordon from an operator's. It returns whether it
 // did. A missing Node is not an error: the cordon target may have gone away, in which
 // case there is nothing to drain.
@@ -1291,7 +1291,7 @@ func (r *MachineReconciler) dropStaleCordonMarker(ctx context.Context, nodeName 
 
 // uncordonIfONPCordoned lifts a cordon ONP placed during a scale-down, so a node
 // that goes on serving is schedulable again. It uncordons only nodes carrying the
-// onp.io/cordoned-by-onp marker, leaving an operator's manual cordon untouched. It
+// onp.zzzinho.github.io/cordoned-by-onp marker, leaving an operator's manual cordon untouched. It
 // returns whether it uncordoned, so the caller can emit an Event. A missing Node is
 // not an error.
 //
