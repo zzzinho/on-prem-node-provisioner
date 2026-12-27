@@ -35,6 +35,10 @@ spec:
         app.kubernetes.io/component: controller
     spec:
       serviceAccountName: {{ include "onp.fullname" . }}-controller
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.placement.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

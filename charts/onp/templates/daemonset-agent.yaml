@@ -18,6 +18,10 @@ spec:
         app.kubernetes.io/component: wol-agent
     spec:
       serviceAccountName: {{ include "onp.fullname" . }}-wol-agent
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # The magic packet is an L2 broadcast: it must leave a NIC on the target's
       # segment, so the agent shares the host network namespace. ClusterFirstWithHostNet
       # keeps cluster DNS working despite hostNetwork.

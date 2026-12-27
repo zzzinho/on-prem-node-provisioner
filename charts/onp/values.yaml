@@ -3,14 +3,20 @@
 # project's GitHub Container Registry (ghcr.io/zzzinho). If you build the
 # images yourself and push to your own registry, override both fields, e.g.
 #   --set image.registry=<your-registry> --set image.repository=<your-prefix>
-# (or a local -f values file), and add imagePullSecrets to the pod specs if
-# that registry requires authenticated pulls.
+# (or a local -f values file), and set imagePullSecrets if that registry
+# requires authenticated pulls.
 image:
   registry: ghcr.io
   repository: zzzinho
   # tag empty -> falls back to .Chart.AppVersion (see _helpers.tpl onp.image).
   tag: ""
   pullPolicy: IfNotPresent
+
+# Secrets for pulling the three images from a private registry, set on every
+# ONP pod. Create them in the release namespace first.
+#   imagePullSecrets:
+#     - name: regcred
+imagePullSecrets: []
 
 controller:
   name: onp-controller

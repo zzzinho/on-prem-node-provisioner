@@ -141,7 +141,7 @@ helm install onp ./charts/onp -n onp-system \
   --set image.repository=onp
 ```
 
-The chart pulls images from `<image.registry>/<image.repository>/<component>:<tag>`. Set both values so that they form the same path as `REGISTRY` in step 1. The default (`ghcr.io/zzzinho`) has no published images. If your registry requires authenticated pulls, you must add an imagePullSecret to the Pods yourself.
+The chart pulls images from `<image.registry>/<image.repository>/<component>:<tag>`. Set both values so that they form the same path as `REGISTRY` in step 1. The default (`ghcr.io/zzzinho`) has no published images. If your registry requires authenticated pulls, create a Secret in the installation namespace and pass `--set "imagePullSecrets[0].name=<secret>"`.
 
 After the installation, check that the controller and the wol-agent are Running. The shutdown-agent runs only while a node with `onp.zzzinho.github.io/managed=true` is on.
 
@@ -254,6 +254,7 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | Key | Default | Description |
 |---|---|---|
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | Image path. An empty tag means the chart's `appVersion`. |
+| `imagePullSecrets` | `[]` | Pull Secrets for a private registry (`- name: <secret>`). The chart sets them on every ONP Pod. |
 | `controller.bootTimeout` | `10m` | If a woken node is not Ready within this time, its Machine moves to `Failed`. Until then, ONP keeps resending the wake. The node may still come up late, so the Machine keeps its `maxNodes` slot for another `bootTimeout` after `Failed`, then releases it. |
 | `controller.powerOnRetryTimeout` | `30m` | If the power-on request itself keeps failing for this long (the wol-agent is down or the token does not match, for example), the Machine moves to `Failed`. Until then, ONP retries every 15 seconds. The last request may have reached the node, so the Machine keeps its `maxNodes` slot for `bootTimeout` after `Failed`, then releases it. The controller does not start if this value is 0 or less. |
 | `controller.shutdownTimeout` | `5m` | If a node that ONP told to power off does not become NotReady within this time, its Machine moves to `Failed`. While the Node is Ready, ONP does not try to power it off again and waits for a person to act. If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`, and wakes it again if there is a pending Pod. |

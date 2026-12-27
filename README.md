@@ -141,7 +141,7 @@ helm install onp ./charts/onp -n onp-system \
   --set image.repository=onp
 ```
 
-차트는 이미지를 `<image.registry>/<image.repository>/<component>:<tag>` 에서 받습니다. 1단계의 `REGISTRY` 와 같은 경로가 되도록 두 값을 함께 지정하세요. 기본값(`ghcr.io/zzzinho`)에는 게시된 이미지가 없습니다. 레지스트리가 인증된 pull 을 요구한다면 파드에 imagePullSecret 을 따로 붙여야 합니다.
+차트는 이미지를 `<image.registry>/<image.repository>/<component>:<tag>` 에서 받습니다. 1단계의 `REGISTRY` 와 같은 경로가 되도록 두 값을 함께 지정하세요. 기본값(`ghcr.io/zzzinho`)에는 게시된 이미지가 없습니다. 레지스트리가 인증된 pull 을 요구한다면 설치 네임스페이스에 Secret 을 만들고 `--set "imagePullSecrets[0].name=<secret>"` 으로 지정합니다.
 
 설치가 끝나면 컨트롤러와 wol-agent 가 Running 인지 확인합니다. shutdown-agent 는 `onp.zzzinho.github.io/managed=true` 노드가 켜져 있을 때만 뜹니다.
 
@@ -254,6 +254,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽입니다. 노드�
 | 키 | 기본값 | 설명 |
 |---|---|---|
 | `image.registry` / `image.repository` / `image.tag` | `ghcr.io` / `zzzinho` / `""` | 이미지 경로. tag 가 비면 차트의 `appVersion`. |
+| `imagePullSecrets` | `[]` | 비공개 레지스트리의 pull Secret(`- name: <secret>`). ONP 의 모든 파드에 붙습니다. |
 | `controller.bootTimeout` | `10m` | 깨운 노드가 이 안에 Ready 가 안 되면 `Failed`. 그 사이 wake 를 다시 보냅니다. 노드가 늦게라도 올라올 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. |
 | `controller.powerOnRetryTimeout` | `30m` | 전원 켜기 요청 자체가 이만큼 계속 실패하면(wol-agent 다운, 토큰 불일치 등) `Failed` 로 옮깁니다. 그 전까지는 15초마다 다시 시도합니다. 마지막 요청이 실제로 닿았을 수 있어 `Failed` 뒤에도 `bootTimeout` 동안은 그 Machine 이 `maxNodes` 자리를 잡고, 그 뒤에 풉니다. 0 이하이면 컨트롤러가 시작하지 않습니다. |
 | `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. Node 가 Ready 인 동안은 다시 끄지 않고 사람을 기다립니다. 이 실패 뒤에 Node 가 NotReady 로 바뀌면 `Off` 로 옮기고, pending 파드가 있으면 다시 켭니다. |
