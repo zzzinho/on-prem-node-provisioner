@@ -628,13 +628,22 @@ func TestScaleUpGuards(t *testing.T) {
 			wantWoken: []string{"idle"},
 		},
 		{
-			name: "cooldown active: off member not woken, requeue at expiry",
+			name: "cooldown about to lift: off member not woken, requeue at expiry",
+			pool: gpuPoolWithGuards(nil, durPtr(5*time.Minute), timePtr(scaleUpBase.Add(-4*time.Minute-20*time.Second))),
+			machines: []client.Object{
+				scaleMachine("idle", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
+			},
+			wantWoken:   nil,
+			wantRequeue: 40 * time.Second,
+		},
+		{
+			name: "long cooldown: requeue sooner, a Machine of another pool may come free",
 			pool: gpuPoolWithGuards(nil, durPtr(5*time.Minute), timePtr(scaleUpBase.Add(-1*time.Minute))),
 			machines: []client.Object{
 				scaleMachine("idle", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
 			},
 			wantWoken:   nil,
-			wantRequeue: 4 * time.Minute,
+			wantRequeue: noFitRequeue,
 		},
 		{
 			name: "cooldown elapsed: off member woken",

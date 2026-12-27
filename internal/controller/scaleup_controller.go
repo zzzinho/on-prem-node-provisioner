@@ -277,7 +277,8 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		if hold > 0 {
 			logger.V(1).Info("fresh state holds the wake; waiting", "pod", req.NamespacedName, "machine", winner.machine.Name, "after", hold)
-			return ctrl.Result{RequeueAfter: hold}, nil
+			// No longer than noFitRequeue: another pool may have a Machine to wake.
+			return ctrl.Result{RequeueAfter: min(hold, noFitRequeue)}, nil
 		}
 		// Stamp the winning pool's cooldown anchor before waking, so a wake that
 		// then fails to patch the Machine has not silently skipped rate-limiting.
@@ -298,13 +299,11 @@ func (r *ScaleUpReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if !coolingUntil.IsZero() {
-		// A fitting Off member exists but its pool is cooling down. Requeue exactly
-		// when the soonest cooldown lifts (clamped to a small floor, never
-		// negative) so we wake promptly instead of waiting out the slow noFit re-check.
-		wait := coolingUntil.Sub(r.Clock.Now())
-		if wait < minCooldownRequeue {
-			wait = minCooldownRequeue
-		}
+		// A fitting Off member exists but its pool is cooling down. Requeue when
+		// the soonest cooldown lifts (clamped to a small floor, never negative) so we
+		// wake promptly, and no later than the slow noFit re-check: until then a
+		// Machine in another pool may come free.
+		wait := min(max(coolingUntil.Sub(r.Clock.Now()), minCooldownRequeue), noFitRequeue)
 		logger.V(1).Info("fitting off machine blocked by scale-up cooldown; waiting", "pod", req.NamespacedName, "after", wait)
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
