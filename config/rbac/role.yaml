@@ -43,7 +43,7 @@ rules:
   verbs:
   - create
 - apiGroups:
-  - onp.io
+  - onp.zzzinho.github.io
   resources:
   - machines
   verbs:
@@ -52,7 +52,7 @@ rules:
   - patch
   - watch
 - apiGroups:
-  - onp.io
+  - onp.zzzinho.github.io
   resources:
   - machines/status
   - nodepools/status
@@ -61,7 +61,7 @@ rules:
   - patch
   - update
 - apiGroups:
-  - onp.io
+  - onp.zzzinho.github.io
   resources:
   - nodepools
   verbs:

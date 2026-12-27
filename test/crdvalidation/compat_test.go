@@ -43,7 +43,7 @@ func TestRulesCompileWithTheOldestSupportedCELEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"onp.io_machines.yaml", "onp.io_nodepools.yaml"} {
+	for _, file := range []string{"onp.zzzinho.github.io_machines.yaml", "onp.zzzinho.github.io_nodepools.yaml"} {
 		var rules []string
 		collectRules(loadCRD(t, file).v1.Spec.Versions[0].Schema.OpenAPIV3Schema, &rules)
 		if len(rules) == 0 {
@@ -61,8 +61,8 @@ func TestRulesCompileWithTheOldestSupportedCELEnvironment(t *testing.T) {
 // function that reads the value later. The schema may be stricter than the
 // parser, never looser: a value it admits must not fail when ONP uses it.
 func TestSchemaAcceptsOnlyWhatTheGoParserAccepts(t *testing.T) {
-	machine := loadCRD(t, "onp.io_machines.yaml")
-	pool := loadCRD(t, "onp.io_nodepools.yaml")
+	machine := loadCRD(t, "onp.zzzinho.github.io_machines.yaml")
+	pool := loadCRD(t, "onp.zzzinho.github.io_nodepools.yaml")
 
 	durationOK := func(s string) bool {
 		d, err := time.ParseDuration(s)

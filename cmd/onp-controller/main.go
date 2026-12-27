@@ -2,7 +2,7 @@
 //
 // It wires up the manager (scheme, metrics and health endpoints, signal
 // handling), registers the WoL power provider, and runs the Machine reconciler
-// that drives the wake path from the onp.io/wake-now annotation.
+// that drives the wake path from the onp.zzzinho.github.io/wake-now annotation.
 package main
 
 import (
@@ -32,7 +32,7 @@ import (
 )
 
 // scheme holds every type the manager's client must understand: the standard
-// client-go types plus the onp.io/v1alpha1 CRDs.
+// client-go types plus the onp.zzzinho.github.io/v1alpha1 CRDs.
 var scheme = runtime.NewScheme()
 
 func init() {
@@ -87,7 +87,7 @@ func main() {
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         leaderElect,
-		LeaderElectionID:       "onp-controller.onp.io",
+		LeaderElectionID:       "onp-controller.onp.zzzinho.github.io",
 		// Release the lease on graceful shutdown so a rolling update's next replica
 		// becomes leader at once instead of waiting out the lease duration.
 		LeaderElectionReleaseOnCancel: true,

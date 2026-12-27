@@ -62,8 +62,8 @@ func TestExistingObjectsScriptUsesTheSchemaPatterns(t *testing.T) {
 		}
 		return string(m[1])
 	}
-	machine := loadCRD(t, "onp.io_machines.yaml").v1.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	pool := loadCRD(t, "onp.io_nodepools.yaml").v1.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	machine := loadCRD(t, "onp.zzzinho.github.io_machines.yaml").v1.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	pool := loadCRD(t, "onp.zzzinho.github.io_nodepools.yaml").v1.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
 	wol := machine.Properties["power"].Properties["wol"]
 
 	tests := []struct {

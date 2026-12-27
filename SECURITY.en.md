@@ -25,7 +25,7 @@ ONP controls the power of physical nodes, so a compromise of the components belo
 ### onp-shutdown-agent (privileged DaemonSet)
 
 - It runs with `privileged: true` and `hostPID: true`. It uses `nsenter` to enter the namespaces of the host's PID 1 and runs `systemctl poweroff`. Taking over this Pod is equivalent to taking over the host of that node.
-- It is placed only on nodes with the `onp.io/managed=true` label, which are the nodes that ONP powers off. It must not run on always-on nodes.
+- It is placed only on nodes with the `onp.zzzinho.github.io/managed=true` label, which are the nodes that ONP powers off. It must not run on always-on nodes.
 - Its only Kubernetes API permissions are `get`/`list`/`watch` on Machines and `create`/`patch` on Events. It does not write Machine status, and it powers off the host only when its own node's Machine becomes `ShuttingDown`.
 - The installation namespace must allow Pod Security Admission `privileged`. Do not run other workloads in this namespace.
 

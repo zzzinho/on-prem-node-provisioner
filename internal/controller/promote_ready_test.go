@@ -49,7 +49,7 @@ func TestPromoteToReadySurvivesStatusConflict(t *testing.T) {
 		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 			if conflicts > 0 {
 				conflicts--
-				return apierrors.NewConflict(schema.GroupResource{Group: "onp.io", Resource: "machines"}, obj.GetName(), nil)
+				return apierrors.NewConflict(schema.GroupResource{Group: "onp.zzzinho.github.io", Resource: "machines"}, obj.GetName(), nil)
 			}
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		},

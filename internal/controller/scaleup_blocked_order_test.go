@@ -30,7 +30,7 @@ func TestScaleUpBlockedMessageIgnoresMemberOrder(t *testing.T) {
 	}
 	// A wake that timed out its boot just now holds its slot one more boot timeout.
 	failedWake := func(name string) *v1alpha1.Machine {
-		m := scaleMachine(name, map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateFailed)
+		m := scaleMachine(name, map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateFailed)
 		meta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{
 			Type:               v1alpha1.ConditionReady,
 			Status:             metav1.ConditionFalse,

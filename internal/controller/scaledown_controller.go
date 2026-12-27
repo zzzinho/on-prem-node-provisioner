@@ -47,7 +47,7 @@ const reasonScaleDownBlocked = "ScaleDownBlocked"
 
 // ScaleDownReconciler powers off idle nodes: when a Ready Machine in a WhenEmpty
 // pool has carried no workload for the pool's consolidateAfter, it sets the
-// onp.io/drain-now annotation and lets MachineReconciler run the actual
+// onp.zzzinho.github.io/drain-now annotation and lets MachineReconciler run the actual
 // Ready -> Draining -> ShuttingDown -> Off path. Like ScaleUpReconciler it does
 // selection only — never draining or powering off directly — so the manual
 // (operator-set annotation) and automatic paths stay one code path. They differ in
@@ -57,7 +57,7 @@ const reasonScaleDownBlocked = "ScaleDownBlocked"
 // scale-down powers one off once it is empty. Besides empty-detection, the
 // consolidateAfter timer and the drain trigger, it holds a node back for the
 // minNodes floor, the maxConcurrent cap, the scaleDown cooldown and the
-// onp.io/do-not-disrupt guard.
+// onp.zzzinho.github.io/do-not-disrupt guard.
 type ScaleDownReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
@@ -80,10 +80,10 @@ type ScaleDownReconciler struct {
 	repeats repeatedEvents
 }
 
-// +kubebuilder:rbac:groups=onp.io,resources=machines,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=onp.io,resources=machines/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools,verbs=get;list;watch
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=machines,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=machines/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools,verbs=get;list;watch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch

@@ -78,7 +78,7 @@ shutdownAgent:
   logLevel: info
   # Managed nodes must carry this label so the DaemonSet lands only on them.
   nodeSelector:
-    onp.io/managed: "true"
+    onp.zzzinho.github.io/managed: "true"
   tolerations:
     - operator: Exists
   resources:
@@ -94,7 +94,7 @@ shutdownAgent:
 # packet is an L2 broadcast that must originate from a node sharing the segment.
 placement:
   nodeSelector:
-    onp.io/always-on: "true"
+    onp.zzzinho.github.io/always-on: "true"
   tolerations:
     - operator: Exists
 

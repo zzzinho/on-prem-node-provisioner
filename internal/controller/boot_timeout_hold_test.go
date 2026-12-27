@@ -49,7 +49,7 @@ func newFailedBoot(t *testing.T) *capFixture {
 		pendingPod("1", "1Gi", true),
 		wakingMachine("slow"),
 		notReadyNode("slow"),
-		scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+		scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 		notReadyNode("idle"),
 	)
 	f.acceptPowerOn(t)
@@ -151,7 +151,7 @@ func TestFailedOffTheWakeFreesSlotAtOnce(t *testing.T) {
 	for _, reason := range []string{reasonShutdownTimeout, reasonTemplateRejected} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
-			failed := scaleMachine("failed", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateFailed)
+			failed := scaleMachine("failed", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateFailed)
 			failed.Status.Conditions = []metav1.Condition{{
 				Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse,
 				Reason: reason, LastTransitionTime: metav1.NewTime(scaleUpBase),
@@ -161,7 +161,7 @@ func TestFailedOffTheWakeFreesSlotAtOnce(t *testing.T) {
 				pendingPod("1", "1Gi", true),
 				failed,
 				notReadyNode("failed"),
-				scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+				scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 				notReadyNode("idle"),
 			)
 			f.clock.Step(time.Minute)

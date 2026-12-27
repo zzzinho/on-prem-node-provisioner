@@ -27,7 +27,7 @@ import (
 )
 
 // scheme holds every type the manager's client must understand: the standard
-// client-go types plus the onp.io/v1alpha1 CRDs.
+// client-go types plus the onp.zzzinho.github.io/v1alpha1 CRDs.
 var scheme = runtime.NewScheme()
 
 func init() {

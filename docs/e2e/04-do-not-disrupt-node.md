@@ -1,10 +1,10 @@
 # 04 — do-not-disrupt 노드
 
-> **노드에 `onp.io/do-not-disrupt: "true"` 를 달면 ONP 가 그 노드를 자동 축소에서 완전히 제외한다.** 빈 노드라도 `emptySince` 조차 스탬프하지 않고 skip 한다. 어노테이션을 떼면 정상 축소가 재개된다.
+> **노드에 `onp.zzzinho.github.io/do-not-disrupt: "true"` 를 달면 ONP 가 그 노드를 자동 축소에서 완전히 제외한다.** 빈 노드라도 `emptySince` 조차 스탬프하지 않고 skip 한다. 어노테이션을 떼면 정상 축소가 재개된다.
 
 ## 기능
 
-`ScaleDownReconciler` 는 reconcile 초입에서 노드의 `onp.io/do-not-disrupt` 를 검사해, 있으면 `emptySince` 를 지우고 즉시 반환한다(축소 후보에서 배제). 03(파드 단위)이 "노드를 non-empty 로 만드는" 것과 달리, 이건 "노드 자체를 손대지 않는" 더 강한 제외다.
+`ScaleDownReconciler` 는 reconcile 초입에서 노드의 `onp.zzzinho.github.io/do-not-disrupt` 를 검사해, 있으면 `emptySince` 를 지우고 즉시 반환한다(축소 후보에서 배제). 03(파드 단위)이 "노드를 non-empty 로 만드는" 것과 달리, 이건 "노드 자체를 손대지 않는" 더 강한 제외다.
 
 ## 목적
 
@@ -20,7 +20,7 @@
 1. worker-1 Ready·비운 상태에서 노드 어노테이션:
 
    ```bash
-   kubectl annotate node worker-1 onp.io/do-not-disrupt=true --overwrite
+   kubectl annotate node worker-1 onp.zzzinho.github.io/do-not-disrupt=true --overwrite
    kubectl patch nodepool demo --type merge -p \
      '{"spec":{"minNodes":0,"disruption":{"consolidationPolicy":"WhenEmpty","consolidateAfter":"60s"}}}'
    ```
@@ -34,7 +34,7 @@
 3. 어노테이션 제거로 재개 확인:
 
    ```bash
-   kubectl annotate node worker-1 onp.io/do-not-disrupt-
+   kubectl annotate node worker-1 onp.zzzinho.github.io/do-not-disrupt-
    # 축소가 재개돼 emptySince 가 다시 붙는다(워크로드/머신 이벤트가 reconcile 를 트리거할 때).
    kubectl get machine worker-1 -o jsonpath='{.status.emptySince}{"\n"}'
    ```

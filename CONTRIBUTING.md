@@ -10,7 +10,7 @@ ONP 에 관심을 가져 주셔서 고맙습니다. 이 문서는 코드를 빌�
 - **설계 원칙**은 [`docs/DESIGN.md`](docs/DESIGN.md) 에 있습니다. 목표와 Non-Goals, 상태 머신, 실패 모드, 트레이드오프를 다룹니다. 특히 다음은 지켜 주세요.
   - 조용히 데이터를 잃는 기본값을 만들지 않습니다. drain force 는 명시적 opt-in 이고, 결과가 모호하면 `Failed` 로 옮깁니다.
   - 파드는 Eviction API 로만 내보냅니다(PDB 존중). 파드를 직접 delete 하지 않습니다.
-  - `minNodes`, `maxConcurrent`, `onp.io/do-not-disrupt`, `onp.io/always-on` 을 항상 존중합니다.
+  - `minNodes`, `maxConcurrent`, `onp.zzzinho.github.io/do-not-disrupt`, `onp.zzzinho.github.io/always-on` 을 항상 존중합니다.
   - 각 컴포넌트의 RBAC 는 자기 일에 필요한 최소치만 둡니다.
   - `NodePool`·`Machine` CRD 스키마와 `PowerProvider` 인터페이스는 확장해도 깨지지 않아야 합니다. 새 provider·정책은 구현체 등록이나 enum 값 추가로 끝나야 합니다.
 - **무엇이 계획돼 있는지**는 [`ROADMAP.md`](ROADMAP.md) 에 있습니다. 마일스톤별 변경과 실클러스터 검증 기록도 여기에 남깁니다.

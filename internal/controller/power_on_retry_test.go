@@ -181,7 +181,7 @@ func countEvents(events []string, parts ...string) int {
 
 // wakingMachine is an Off pool member already asked to wake, as scale-up leaves it.
 func wakingMachine(name string) *v1alpha1.Machine {
-	m := scaleMachine(name, map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff)
+	m := scaleMachine(name, map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff)
 	m.Annotations = map[string]string{v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue}
 	return m
 }
@@ -199,7 +199,7 @@ func TestPowerOnFailingPastRetryTimeoutFreesPoolSlot(t *testing.T) {
 		pendingPod("1", "1Gi", true),
 		wakingMachine("failing"),
 		notReadyNode("failing"),
-		scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+		scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 	)
 
 	f.reconcileMachine(t, "failing")
@@ -452,7 +452,7 @@ func TestPowerOnTimeoutHoldsSlotForBootTimeout(t *testing.T) {
 			pendingPod("1", "1Gi", true),
 			wakingMachine("failing"),
 			notReadyNode("failing"),
-			scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+			scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 			notReadyNode("idle"),
 		)
 		f.failPastRetryTimeout(t, "failing")
@@ -529,7 +529,7 @@ func TestFailingMachineHoldsSlotAtEveryWrite(t *testing.T) {
 				pool.Spec.Template.Labels = map[string]string{label: "gpu"}
 				// idle is the smaller one, so scale-up prefers it the moment the slot is free.
 				f := newCapFixture(t, pool, pendingPod("1", "1Gi", true), wakingMachine("failing"), tt.node.DeepCopy(),
-					scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "2", "4Gi", v1alpha1.MachineStateOff), notReadyNode("idle"))
+					scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "2", "4Gi", v1alpha1.MachineStateOff), notReadyNode("idle"))
 				tt.before(t, f)
 				writes := map[string]int{}
 				busy := func(write string) error {
@@ -584,7 +584,7 @@ func TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot(t *testing.T) {
 		pendingPod("1", "1Gi", true),
 		wakingMachine("failing"),
 		notReadyNode("failing"),
-		scaleMachine("idle", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
+		scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
 		notReadyNode("idle"),
 	)
 	for i := 0; i < 119; i++ { // 15s retries up to 29m45s
@@ -629,7 +629,7 @@ func TestOffTransitionClosesPowerOnFailure(t *testing.T) {
 		{
 			name: "node lost",
 			setup: func() (*v1alpha1.Machine, *corev1.Node) {
-				m := scaleMachine("m", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateReady)
+				m := scaleMachine("m", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateReady)
 				m.Status.Conditions = append([]metav1.Condition(nil), stale...)
 				return m, notReadyNode("m")
 			},
@@ -642,7 +642,7 @@ func TestOffTransitionClosesPowerOnFailure(t *testing.T) {
 		{
 			name: "powered off by ONP",
 			setup: func() (*v1alpha1.Machine, *corev1.Node) {
-				m := scaleMachine("m", map[string]string{"onp.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateShuttingDown)
+				m := scaleMachine("m", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateShuttingDown)
 				m.Status.Conditions = append([]metav1.Condition(nil), stale...)
 				start := metav1.NewTime(scaleUpBase.Add(-time.Minute))
 				m.Status.ShutdownStartTime = &start

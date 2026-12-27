@@ -16,14 +16,14 @@ ONP 의 핵심 기능 — pending 파드 spec 으로 적합한 노드를 Wake-on
 ### 노드 라벨
 
 ```bash
-kubectl label node cp-1     onp.io/always-on=true --overwrite   # wol-agent 스케줄
-kubectl label node worker-1 onp.io/managed=true   --overwrite   # shutdown-agent 스케줄
-kubectl label node worker-1 onp.io/pool=demo      --overwrite   # 풀 파드 스케줄(운영자 책임)
+kubectl label node cp-1     onp.zzzinho.github.io/always-on=true --overwrite   # wol-agent 스케줄
+kubectl label node worker-1 onp.zzzinho.github.io/managed=true   --overwrite   # shutdown-agent 스케줄
+kubectl label node worker-1 onp.zzzinho.github.io/pool=demo      --overwrite   # 풀 파드 스케줄(운영자 책임)
 ```
 
-> `nodeRetention: Delete` 풀로 검증한다면 Node 에 손으로 단 라벨(`onp.io/managed`, `onp.io/pool`)은 ONP 가 노드를 끌 때 Node 와 함께 지워진다. 두 라벨을 NodePool `template.labels`(또는 Machine `spec.labels`)에도 적어 두면 ONP 가 다시 깨운 노드가 Ready 가 될 때 붙인다. `onp.io/managed` 가 빠지면 shutdown-agent 가 뜨지 않아 다음 scale-down 이 shutdown timeout 으로 `Failed` 가 된다.
+> `nodeRetention: Delete` 풀로 검증한다면 Node 에 손으로 단 라벨(`onp.zzzinho.github.io/managed`, `onp.zzzinho.github.io/pool`)은 ONP 가 노드를 끌 때 Node 와 함께 지워진다. 두 라벨을 NodePool `template.labels`(또는 Machine `spec.labels`)에도 적어 두면 ONP 가 다시 깨운 노드가 Ready 가 될 때 붙인다. `onp.zzzinho.github.io/managed` 가 빠지면 shutdown-agent 가 뜨지 않아 다음 scale-down 이 shutdown timeout 으로 `Failed` 가 된다.
 
-> `onp.io/pool` 라벨이 없으면 ONP 가 노드를 깨워도 `nodeSelector: onp.io/pool=demo` 파드가 스케줄되지 않는다. ONP 의 fit 시뮬레이션은 `NodePool.template.labels` 로 판정하고, 깨운 노드가 Ready 가 될 때 같은 라벨을 Node 에 붙인다(0.6.0). 그 전까지 라벨이 없는 기존 Node 는 운영자가 붙인다.
+> `onp.zzzinho.github.io/pool` 라벨이 없으면 ONP 가 노드를 깨워도 `nodeSelector: onp.zzzinho.github.io/pool=demo` 파드가 스케줄되지 않는다. ONP 의 fit 시뮬레이션은 `NodePool.template.labels` 로 판정하고, 깨운 노드가 Ready 가 될 때 같은 라벨을 Node 에 붙인다(0.6.0). 그 전까지 라벨이 없는 기존 Node 는 운영자가 붙인다.
 
 ### ONP 배포 + CRD
 
@@ -127,20 +127,20 @@ kubectl apply -f <Application 매니페스트>
 풀 정책 1개와, 관리 노드마다 Machine 1개를 만든다(아래는 예시 — 노드 이름·MAC·용량을 자신의 값으로 바꾼다):
 
 ```yaml
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: NodePool
 metadata: { name: demo }
 spec:
   minNodes: 0
   maxNodes: 3
-  machineSelector: { matchLabels: { onp.io/pool: demo } }
-  template:        { labels:      { onp.io/pool: demo } }
+  machineSelector: { matchLabels: { onp.zzzinho.github.io/pool: demo } }
+  template:        { labels:      { onp.zzzinho.github.io/pool: demo } }
 ---
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: Machine
 metadata:
   name: worker-1
-  labels: { onp.io/pool: demo }          # 풀 멤버십
+  labels: { onp.zzzinho.github.io/pool: demo }          # 풀 멤버십
 spec:
   nodeName: worker-1
   capacity: { cpu: "4", memory: 8Gi }    # 꺼진 상태 fit-check 용 (노드 실제 용량에 맞춤)

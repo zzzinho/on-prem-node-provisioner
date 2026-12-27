@@ -5,9 +5,9 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-options: Prune=false
     controller-gen.kubebuilder.io/version: v0.19.0
-  name: machines.onp.io
+  name: machines.onp.zzzinho.github.io
 spec:
-  group: onp.io
+  group: onp.zzzinho.github.io
   names:
     kind: Machine
     listKind: MachineList

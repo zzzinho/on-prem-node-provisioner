@@ -35,8 +35,8 @@ type NodePoolReconciler struct {
 	APIReader client.Reader
 }
 
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools,verbs=get;list;watch
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools,verbs=get;list;watch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools/status,verbs=get;update;patch
 
 // Reconcile recomputes a NodePool's membership counts from the Machines that
 // match its selector and writes them to status. It is a pure function of the

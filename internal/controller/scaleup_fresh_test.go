@@ -20,7 +20,7 @@ import (
 func TestScaleUpGuardsUseFreshState(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	// g1 is too small for the pod; only g2 fits it.
 	g1 := scaleMachine("g1", gpu, "1", "1Gi", v1alpha1.MachineStateOff)
 	g2 := scaleMachine("g2", gpu, "4", "8Gi", v1alpha1.MachineStateOff)
@@ -72,7 +72,7 @@ func TestScaleUpGuardsUseFreshState(t *testing.T) {
 func TestScaleUpWakesWhenFreshStateAgrees(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	g2 := scaleMachine("g2", gpu, "4", "8Gi", v1alpha1.MachineStateOff)
 	pool := gpuPoolWithGuards(int32Ptr(1), durPtr(10*time.Minute), nil)
 	pod := pendingPod("2", "2Gi", true)

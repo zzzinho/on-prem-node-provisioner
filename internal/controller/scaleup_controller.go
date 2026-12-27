@@ -78,7 +78,7 @@ var bootTaints = []string{"node.cilium.io/agent-not-ready"}
 
 // ScaleUpReconciler reacts to unschedulable pending Pods by waking a powered-off
 // Machine that could host them. It does selection only: it sets the
-// onp.io/wake-now annotation on the chosen Machine and lets MachineReconciler
+// onp.zzzinho.github.io/wake-now annotation on the chosen Machine and lets MachineReconciler
 // run the actual PowerOn -> Booting -> Ready path, so manual and automatic wake
 // share one code path.
 type ScaleUpReconciler struct {
@@ -108,9 +108,9 @@ type ScaleUpReconciler struct {
 }
 
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools,verbs=get;list;watch
-// +kubebuilder:rbac:groups=onp.io,resources=nodepools/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=onp.io,resources=machines,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools,verbs=get;list;watch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=nodepools/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=onp.zzzinho.github.io,resources=machines,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;persistentvolumes,verbs=get
 

@@ -165,8 +165,8 @@ func wokenMachines(t *testing.T, cl client.Client) map[string]bool {
 func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
-	cpuLbl := map[string]string{"onp.io/pool": "cpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
+	cpuLbl := map[string]string{"onp.zzzinho.github.io/pool": "cpu"}
 
 	tests := []struct {
 		name      string
@@ -274,7 +274,7 @@ func TestScaleUpReconcileWakesBestFitMachine(t *testing.T) {
 			pod:  pendingPod("1", "1Gi", true),
 			machines: []client.Object{
 				// Smaller, so best-fit would pick it were it not in two pools.
-				scaleMachine("conflicted", map[string]string{"onp.io/pool": "gpu", "dup": "yes"}, "2", "4Gi", v1alpha1.MachineStateOff),
+				scaleMachine("conflicted", map[string]string{"onp.zzzinho.github.io/pool": "gpu", "dup": "yes"}, "2", "4Gi", v1alpha1.MachineStateOff),
 				scaleMachine("single", gpu, "4", "8Gi", v1alpha1.MachineStateOff),
 				&v1alpha1.NodePool{
 					ObjectMeta: metav1.ObjectMeta{Name: "dup"},
@@ -563,7 +563,7 @@ func timePtr(t time.Time) *time.Time        { return &t }
 func TestScaleUpGuards(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 
 	tests := []struct {
 		name             string
@@ -713,7 +713,7 @@ func blockedEventRecorded(rec *record.FakeRecorder) bool {
 func TestScaleUpStampsCooldownOnWake(t *testing.T) {
 	t.Parallel()
 
-	gpu := map[string]string{"onp.io/pool": "gpu"}
+	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
 	rec := record.NewFakeRecorder(16)
 	pool := gpuPoolWithGuards(nil, durPtr(5*time.Minute), nil) // cooldown set, never scaled up yet
 	r, cl := newScaleUpReconciler(t, rec,

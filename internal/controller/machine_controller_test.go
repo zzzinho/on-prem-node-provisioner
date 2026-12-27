@@ -311,7 +311,7 @@ func (f *reconcilerFixture) getNode(t *testing.T, name string) *corev1.Node {
 }
 
 // onpCordonedReadyNode is a Ready Node that ONP cordoned during a prior
-// scale-down: unschedulable and carrying the onp.io/cordoned-by-onp marker, as
+// scale-down: unschedulable and carrying the onp.zzzinho.github.io/cordoned-by-onp marker, as
 // such a node looks once it is powered back on.
 func onpCordonedReadyNode(name string) *corev1.Node {
 	n := readyNode(name)
@@ -375,7 +375,7 @@ func TestReconcileBootingUncordonsONPCordonedNode(t *testing.T) {
 }
 
 // TestReconcileBootingLeavesOperatorCordonAlone: a node an operator cordoned by
-// hand (no onp.io/cordoned-by-onp marker) stays cordoned when ONP wakes it — ONP
+// hand (no onp.zzzinho.github.io/cordoned-by-onp marker) stays cordoned when ONP wakes it — ONP
 // uncordons only its own cordons.
 func TestReconcileBootingLeavesOperatorCordonAlone(t *testing.T) {
 	t.Parallel()
@@ -1403,7 +1403,7 @@ func TestReconcileBootingAppliesNodeTemplate(t *testing.T) {
 	m.Status.BootStartTime = &start
 
 	pool := nodePool("pool-a", map[string]string{"pool": "a"}, nil)
-	pool.Spec.Template.Labels = map[string]string{"onp.io/pool": "a", "disk": "hdd"}
+	pool.Spec.Template.Labels = map[string]string{"onp.zzzinho.github.io/pool": "a", "disk": "hdd"}
 	pool.Spec.Template.Taints = []corev1.Taint{{Key: "dedicated", Value: "a", Effect: corev1.TaintEffectNoSchedule}}
 
 	f := newFixture(t, m, readyNode("node-a"), pool)
@@ -1414,8 +1414,8 @@ func TestReconcileBootingAppliesNodeTemplate(t *testing.T) {
 		t.Fatalf("state = %q, want Ready", got.Status.State)
 	}
 	n := f.getNode(t, "node-a")
-	if n.Labels["onp.io/pool"] != "a" {
-		t.Errorf("node label onp.io/pool = %q, want a (from pool template)", n.Labels["onp.io/pool"])
+	if n.Labels["onp.zzzinho.github.io/pool"] != "a" {
+		t.Errorf("node label onp.zzzinho.github.io/pool = %q, want a (from pool template)", n.Labels["onp.zzzinho.github.io/pool"])
 	}
 	if n.Labels["disk"] != "ssd" {
 		t.Errorf("node label disk = %q, want ssd (machine label overrides template)", n.Labels["disk"])
@@ -1506,7 +1506,7 @@ func containsTaint(taints []corev1.Taint, t corev1.Taint) bool {
 func TestMergeTaint(t *testing.T) {
 	t.Parallel()
 
-	ns := corev1.Taint{Key: "onp.io/on-demand", Value: "true", Effect: corev1.TaintEffectPreferNoSchedule}
+	ns := corev1.Taint{Key: "onp.zzzinho.github.io/on-demand", Value: "true", Effect: corev1.TaintEffectPreferNoSchedule}
 	tests := []struct {
 		name        string
 		have        []corev1.Taint

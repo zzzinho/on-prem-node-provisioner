@@ -105,7 +105,7 @@ func fieldPaths(errs field.ErrorList) []string {
 // manifest wraps a spec body, given as YAML, into a complete custom resource.
 func manifest(kind, spec string) string {
 	var b strings.Builder
-	b.WriteString("apiVersion: onp.io/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: test\nspec:\n")
+	b.WriteString("apiVersion: onp.zzzinho.github.io/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: test\nspec:\n")
 	for _, line := range strings.Split(strings.TrimSpace(spec), "\n") {
 		b.WriteString("  " + line + "\n")
 	}
@@ -115,7 +115,7 @@ func manifest(kind, spec string) string {
 // TestGeneratedCRDsAreAccepted runs the check the API server runs when a CRD is
 // applied: structural schema, CEL compilation and the CEL cost limits.
 func TestGeneratedCRDsAreAccepted(t *testing.T) {
-	for _, file := range []string{"onp.io_machines.yaml", "onp.io_nodepools.yaml"} {
+	for _, file := range []string{"onp.zzzinho.github.io_machines.yaml", "onp.zzzinho.github.io_nodepools.yaml"} {
 		t.Run(file, func(t *testing.T) {
 			c := loadCRD(t, file)
 			v1 := c.v1.DeepCopy()
@@ -156,7 +156,7 @@ func manifestsIn(t *testing.T, path string) map[string][]string {
 	for _, block := range blocks {
 		for _, doc := range strings.Split(block, "\n---") {
 			var head struct{ APIVersion, Kind string }
-			if err := yaml.Unmarshal([]byte(doc), &head); err != nil || head.APIVersion != "onp.io/v1alpha1" {
+			if err := yaml.Unmarshal([]byte(doc), &head); err != nil || head.APIVersion != "onp.zzzinho.github.io/v1alpha1" {
 				continue
 			}
 			out[head.Kind] = append(out[head.Kind], doc)
@@ -169,8 +169,8 @@ func manifestsIn(t *testing.T, path string) map[string][]string {
 // samples and the docs valid against the schema they are applied to.
 func TestPublishedExamplesAreAccepted(t *testing.T) {
 	crds := map[string]*crd{
-		"Machine":  loadCRD(t, "onp.io_machines.yaml"),
-		"NodePool": loadCRD(t, "onp.io_nodepools.yaml"),
+		"Machine":  loadCRD(t, "onp.zzzinho.github.io_machines.yaml"),
+		"NodePool": loadCRD(t, "onp.zzzinho.github.io_nodepools.yaml"),
 	}
 	sources := []string{
 		"config/samples/onp_v1alpha1_machine.yaml",

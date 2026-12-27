@@ -1,6 +1,6 @@
 # Example NodePool — a policy over a group of physical Machines selected by label.
 # Values here are placeholders; copy and adapt to your cluster.
-apiVersion: onp.io/v1alpha1
+apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: NodePool
 metadata:
   name: edge-pool
@@ -12,11 +12,11 @@ spec:
   # Machines join this pool by matching these labels (Machine metadata.labels).
   machineSelector:
     matchLabels:
-      onp.io/pool: edge
+      onp.zzzinho.github.io/pool: edge
   # Labels/taints the pool's nodes are expected to carry; used in fit simulation.
   template:
     labels:
-      onp.io/pool: edge
+      onp.zzzinho.github.io/pool: edge
   # When ONP may power a node off. WhenEmpty is the only policy.
   disruption:
     consolidationPolicy: WhenEmpty
