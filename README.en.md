@@ -78,7 +78,7 @@ stateDiagram-v2
 
 The fit check is a simulation, and kube-scheduler makes the actual placement. The fit check does not consider preferred affinity, inter-Pod affinity or anti-affinity, topology spread, host ports, or volume count limits. If a PVC that the Pod uses does not exist yet, ONP wakes no node.
 
-So a Pod may not land on the node that was woken for it. If the node has been Ready for 2 minutes, has no other workload, and the Pod is still pending, ONP wakes no node for that Pod for 1 hour. If the next wake ends the same way, the wait doubles each time, up to 24 hours. The Pod gets a `ScaleUpFutile` Event. ONP keeps this record only in the controller's memory, so after a controller restart it may wake a node for that Pod once more.
+So a Pod may not land on the node that was woken for it. If the node has been Ready for 2 minutes, has no other workload, and the Pod is still pending, ONP does not wake that node for that Pod for 1 hour. If another node fits, ONP wakes that one. Each time the same node is woken in vain again, the time doubles, up to 24 hours. When there is no other node to wake or to wait for, the Pod gets a `ScaleUpFutile` Event. ONP keeps this record only in the controller's memory, so after a controller restart it may wake each node for that Pod once more.
 
 ### Scale-down
 
@@ -341,7 +341,7 @@ Some Events report a condition that the controller finds again on every check (`
   - First look at the Pod's Events with `kubectl describe pod <name>`. They say why ONP did not wake a node.
     - `NoFittingMachine`: there is no Machine to wake for this Pod. The Event gives the reason for each Machine, up to five of them: a resource that is too small, a label or taint that does not match, a PVC that does not exist, already on, or `Failed`.
     - `ScaleUpBlocked`: a Machine fits, but its pool is at `maxNodes`.
-    - `ScaleUpFutile`: the woken node was free but the Pod did not land on it, so ONP waits until the time in the Event. Find the cause in the Pod's `FailedScheduling` Event (an unbound PVC, topology spread, or inter-Pod affinity, for example) and fix it. To wake a node before that time, recreate the Pod or set `onp.io/wake-now` on a Machine.
+    - `ScaleUpFutile`: the woken node was free but the Pod did not land on it, and there is no other Machine to wake or to wait for. The Event names the Machines that ONP does not wake for this Pod and until when, up to five of them. Find the cause in the Pod's `FailedScheduling` Event (an unbound PVC, topology spread, or inter-Pod affinity, for example) and fix it. To wake a node before that time, recreate the Pod or set `onp.io/wake-now` on a Machine.
   - If the wake request itself fails (the wol-agent is unreachable or the token does not match, for example), the Machine stays in `Off` and you see a `PowerOnFailed` Event. The controller retries every 15 seconds. (`PowerOnFailed` for the same error is sent every 5 minutes.) If the request still fails when `controller.powerOnRetryTimeout` (default 30 minutes) has passed since the first failure of this wake, the controller moves the Machine to `Failed` (reason `PowerOnTimeout`) and removes wake-now. The last error stays in the message of the `PowerOnSucceeded` condition.
   - Check that WoL is enabled on the NIC (`ethtool <nic> | grep Wake-on` shows `g`). This setting can be lost after a reboot, so make it persistent on the host.
   - Check that the node that runs the wol-agent and the target node are on the same L2 segment.
@@ -393,6 +393,7 @@ Current limits:
 
 - Wake-on-LAN is the only power-on implementation. The `PowerProvider` interface leaves room for IPMI and Redfish, but neither is implemented. Power-off always goes through the shutdown-agent.
 - ONP does not automatically retry a Machine that failed to wake. If its Node does not become Ready late, wake it again with `onp.io/wake-now`.
+- The record of nodes that a Pod did not land on is separate for each Pod. If Pods that cannot land appear at different times, ONP wakes nodes separately for each of them. This includes the Pods that a CronJob creates.
 - WoL is a protocol without a response, so ONP cannot tell why a node did not come up (the packet did not arrive, a BIOS setting, or a boot failure).
 
 ## Project status
