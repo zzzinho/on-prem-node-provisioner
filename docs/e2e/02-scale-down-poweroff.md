@@ -12,7 +12,7 @@
 
 ## 예상 결과
 
-- `Ready → Draining(빈 노드라 즉시) → ShuttingDown → Off`.
+- `Ready → Draining(cordon 뒤 약 10초) → ShuttingDown → Off`.
 - Event `PoweringOff: issued graceful power-off on node "worker-1"`.
 - 노드 `NotReady`(전원 차단), `nodepool.status.lastScaleDownTime` 스탬프.
 - `onp_drain_failure_total` **증가 없음**(클린 성공), `onp_nodes_total{state="Off"}` 반영.

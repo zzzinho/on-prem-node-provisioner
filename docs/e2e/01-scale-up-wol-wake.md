@@ -1,6 +1,6 @@
 # 01 — 자동 scale-up / WoL wake
 
-> **풀에 맞는 unschedulable 파드를 만들면 ONP 가 적합한 꺼진 Machine 을 골라 실제 Wake-on-LAN 매직 패킷을 쏘고, 노드가 부팅돼 Ready 가 되면 파드가 스케줄된다.** 관측: `Off→Booting→Ready`, `onp_power_on_total` +1, `onp_scale_up_latency_seconds` 기록(~45초).
+> **풀에 맞는 unschedulable 파드를 만들면 ONP 가 적합한 꺼진 Machine 을 골라 실제 Wake-on-LAN 매직 패킷을 쏘고, 노드가 부팅돼 Ready 가 되면 파드가 스케줄된다.** 관측: `Off→Booting→Ready`, `onp_power_on_total` 증가, `onp_scale_up_latency_seconds` 기록(~45초).
 
 ## 기능
 
@@ -14,12 +14,12 @@
 
 - `up-probe` 파드 Pending(Unschedulable) → ONP 가 worker-1 선정 → Machine `Off→Booting→Ready`.
 - worker-1 실제 부팅(노드 `Rebooted`/`NodeReady` 이벤트), kube-scheduler 가 파드 바인딩.
-- `onp_power_on_total{provider="wol",result="success"}` +1.
+- `onp_power_on_total{provider="wol",result="success"}` 증가. 한 번 깨우는 데 1 보다 많이 오른다. 부팅 중에는 15초 뒤부터 wake 를 다시 보내고 그것도 센다.
 - `onp_scale_up_latency_seconds_count` +1, `_sum` 에 power-on→Node Ready 초(관측치 ~44–48s) 누적.
 
 ## 재현 방법
 
-1. 초기 상태 확인 — worker-1 이 `Off` 여야 함(아니면 02 로 끄거나 비우고 대기):
+1. 초기 상태 확인 — worker-1 이 `Off` 여야 함(아니면 02 로 끄거나 `onp.zzzinho.github.io/drain-now=true` 로 끈다):
 
    ```bash
    kubectl get machine worker-1 -o jsonpath='{.status.state}{"\n"}'   # Off
@@ -61,4 +61,4 @@ Machine 이 `Failed` 가 된다. 늦게라도 Node 가 Ready 가 되면 스스�
 
 ### 함정 — 깨웠는데 파드가 Pending
 
-노드 `worker-1` 에 `onp.zzzinho.github.io/pool=demo` 라벨이 없으면 wake 는 일어나지만(fit 시뮬레이션은 `template.labels` 사용) 파드가 바인딩되지 않는다. 공통 전제의 노드 라벨을 확인한다.
+`kubectl describe pod up-probe` 의 `FailedScheduling` Event 를 본다. 풀 라벨은 노드가 Ready 가 될 때 ONP 가 붙이므로, fit 이 보지 않는 조건(파드 간 affinity, topology spread, host port, 볼륨 개수)이나 남아 있는 운영자의 cordon 이 원인일 수 있다. 노드가 2분 동안 비어 있었는데도 파드가 올라가지 않으면 ONP 는 한동안 그 파드를 위해 이 노드를 깨우지 않는다(`ScaleUpFutile` Event).

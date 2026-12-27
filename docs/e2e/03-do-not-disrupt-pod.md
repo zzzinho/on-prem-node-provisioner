@@ -17,14 +17,36 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
 
 ## 재현 방법
 
-1. worker-1 Ready 에서 보호 파드를 nodeName 으로 핀(cordon 우회):
+1. worker-1 이 Ready 일 때 보호 파드를 Deployment 로 만든다. `kubectl run` 으로 만들지 않는다. 컨트롤러가 없는 파드는 do-not-disrupt 가 없어도 drain 이 내리지 않아, 무엇이 막았는지 구분할 수 없다.
 
    ```bash
-   kubectl run guarded --image=nginx --restart=Never \
-     --overrides='{"metadata":{"annotations":{"onp.zzzinho.github.io/do-not-disrupt":"true"}},
-       "spec":{"nodeName":"worker-1","tolerations":[{"operator":"Exists"}],
-       "containers":[{"name":"guarded","image":"nginx",
-       "resources":{"requests":{"cpu":"100m","memory":"64Mi"}}}]}}'
+   kubectl apply -f - <<'EOF'
+   apiVersion: apps/v1
+   kind: Deployment
+   metadata: { name: guarded }
+   spec:
+     selector: { matchLabels: { app: guarded } }
+     template:
+       metadata:
+         labels: { app: guarded }
+         annotations: { onp.zzzinho.github.io/do-not-disrupt: "true" }
+       spec:
+         # worker-1 을 선호할 뿐이다. 05 에서 evict 되면 cp-1 에 다시 뜬다.
+         affinity:
+           nodeAffinity:
+             preferredDuringSchedulingIgnoredDuringExecution:
+             - weight: 100
+               preference:
+                 matchExpressions:
+                 - { key: kubernetes.io/hostname, operator: In, values: [worker-1] }
+         tolerations:
+         - { key: node-role.kubernetes.io/control-plane, operator: Exists }
+         containers:
+         - name: guarded
+           image: nginx
+           resources: { requests: { cpu: 100m, memory: 64Mi } }
+   EOF
+   kubectl get pod -l app=guarded -o wide   # NODE=worker-1, Running
    ```
 
 2. **3a** — 자동 축소 제외 확인(다른 워크로드는 비움):
@@ -42,9 +64,15 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
    kubectl patch nodepool demo --type merge -p '{"spec":{"drain":{"timeoutSeconds":60,"force":false}}}'
    kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true --overwrite
    kubectl get machine worker-1 -w          # Draining -> (60s) -> Ready
-   kubectl get pod guarded -o wide          # 내내 Running
+   kubectl get pod -l app=guarded -o wide   # 내내 같은 파드가 Running
    kubectl get events --field-selector involvedObject.name=worker-1 | grep DrainTimeout
    curl -s localhost:8080/metrics | grep 'onp_drain_failure_total{reason="drain_timeout"}'
+   ```
+
+4. 정리(05 를 이어서 한다면 남겨 둔다):
+
+   ```bash
+   kubectl delete deployment guarded
    ```
 
 > 강제로 내려야 한다면 `drain.force=true` 로 면제를 해제한다 → 05(drain-force) 참고.

@@ -18,24 +18,23 @@ ONP 의 핵심 기능 — pending 파드 spec 으로 적합한 노드를 Wake-on
 ```bash
 kubectl label node cp-1     onp.zzzinho.github.io/always-on=true --overwrite   # wol-agent 스케줄
 kubectl label node worker-1 onp.zzzinho.github.io/managed=true   --overwrite   # shutdown-agent 스케줄
-kubectl label node worker-1 onp.zzzinho.github.io/pool=demo      --overwrite   # 풀 파드 스케줄(운영자 책임)
 ```
 
 > `nodeRetention: Delete` 풀로 검증한다면 Node 에 손으로 단 라벨(`onp.zzzinho.github.io/managed`, `onp.zzzinho.github.io/pool`)은 ONP 가 노드를 끌 때 Node 와 함께 지워진다. 두 라벨을 NodePool `template.labels`(또는 Machine `spec.labels`)에도 적어 두면 ONP 가 다시 깨운 노드가 Ready 가 될 때 붙인다. `onp.zzzinho.github.io/managed` 가 빠지면 shutdown-agent 가 뜨지 않아 다음 scale-down 이 shutdown timeout 으로 `Failed` 가 된다.
 
-> `onp.zzzinho.github.io/pool` 라벨이 없으면 ONP 가 노드를 깨워도 `nodeSelector: onp.zzzinho.github.io/pool=demo` 파드가 스케줄되지 않는다. ONP 의 fit 시뮬레이션은 `NodePool.template.labels` 로 판정하고, 깨운 노드가 Ready 가 될 때 같은 라벨을 Node 에 붙인다(0.6.0). 그 전까지 라벨이 없는 기존 Node 는 운영자가 붙인다.
+> `onp.zzzinho.github.io/pool=demo` 라벨은 손으로 달지 않아도 된다. ONP 는 Machine 이 Ready 가 될 때(이미 켜진 노드를 편입할 때도) `NodePool.template.labels` 를 Node 에 붙인다. 그래서 NodePool 을 Machine 보다 먼저 만든다. Machine 이 Ready 가 된 뒤에 NodePool 을 만들었거나 template 을 바꿨으면 다음에 깨울 때 붙는다. 그 전에 필요하면 `kubectl label node worker-1 onp.zzzinho.github.io/pool=demo` 로 단다.
 
 ### ONP 배포 + CRD
 
 ```bash
-helm upgrade --install onp ./charts/onp -n onp-system --create-namespace
-kubectl apply -f charts/onp/crds/        # 업그레이드 때마다 필수
+helm show crds oci://ghcr.io/zzzinho/charts/onp --version <version> | kubectl apply -f -
+helm upgrade --install onp oci://ghcr.io/zzzinho/charts/onp --version <version> -n onp-system --create-namespace
 kubectl -n onp-system rollout status deploy/onp-controller
 ```
 
-> 이미지가 차트 기본 레지스트리(`ghcr.io`)가 아닌 곳에 있으면 `--set image.registry=<registry>` 로 지정한다.
+> 릴리스하지 않은 커밋을 검증한다면 [이미지를 직접 빌드](../../README.md#이미지-직접-빌드-선택)하고, `oci://…` 대신 `./charts/onp` 를 쓴다. 이때 `--version` 은 빼고 `--set image.registry=<registry> --set image.repository=<path>` 를 준다.
 >
-> **함정**: Helm 은 `helm upgrade` 시 `crds/` 의 CRD 를 갱신하지 않는다(최초 install 만). 차트를 올렸으면 위 `kubectl apply -f charts/onp/crds/` 를 꼭 같이 친다. 안 그러면 컨트롤러가 새 status 필드를 patch 하다 `unknown field` 로 거절당한다.
+> **함정**: Helm 은 `helm upgrade` 시 `crds/` 의 CRD 를 갱신하지 않는다(최초 install 만). 그래서 CRD 를 차트보다 먼저 적용한다. 안 그러면 새 컨트롤러가 쓰는 status 필드가 저장되지 않는다(`unknown field`).
 
 ### Argo CD 로 배포한 클러스터
 
@@ -143,7 +142,7 @@ metadata:
   labels: { onp.zzzinho.github.io/pool: demo }          # 풀 멤버십
 spec:
   nodeName: worker-1
-  capacity: { cpu: "4", memory: 8Gi }    # 꺼진 상태 fit-check 용 (노드 실제 용량에 맞춤)
+  capacity: { cpu: "4", memory: 8Gi }    # 꺼진 상태 fit-check 용 (Node 의 allocatable 에 맞춤)
   labels:   { kubernetes.io/hostname: worker-1 }
   power:    { provider: wol, wol: { macAddress: "aa:bb:cc:dd:ee:ff", broadcastAddress: "255.255.255.255" } }
   shutdown: { provider: agent }
@@ -179,7 +178,7 @@ kubectl get pods -A --field-selector spec.nodeName=worker-1   # workload 파드 
 | # | 문서 | 기능 |
 | --- | --- | --- |
 | 01 | [scale-up-wol-wake](01-scale-up-wol-wake.md) | pending 파드 → 적합 노드 WoL 실 wake (workload-aware proactive) |
-| 02 | [scale-down-poweroff](02-scale-down-poweroff.md) | 빈 노드 cordon → drain(PDB 존중) → 실 poweroff |
+| 02 | [scale-down-poweroff](02-scale-down-poweroff.md) | 빈 노드 cordon → 비어 있는지 재확인 → 실 poweroff |
 | 03 | [do-not-disrupt-pod](03-do-not-disrupt-pod.md) | 보호 파드 무중단 + 수동 drain hard-guard → 타임아웃 뒤 Ready 복귀 |
 | 04 | [do-not-disrupt-node](04-do-not-disrupt-node.md) | 노드 단위 자동 축소 제외 |
 | 05 | [drain-force](05-drain-force.md) | 보호 면제 해제 강제 evict (PDB 는 여전히 존중) |
