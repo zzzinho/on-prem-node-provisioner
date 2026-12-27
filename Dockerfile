@@ -4,7 +4,7 @@
 # Pinned to the toolchain in go.mod so the build never silently downloads another.
 # Build on the native platform and cross-compile via GOARCH (pure-Go, CGO off),
 # so building a linux/amd64 image on an arm64 host needs no slow emulation.
-FROM --platform=$BUILDPLATFORM golang:1.26.2-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
 
 WORKDIR /src
 
@@ -33,7 +33,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # nsenter, so this stage adds util-linux. It runs as root (the DaemonSet is
 # privileged) — nsenter into PID 1 needs it. Build with:
 #   --target runtime-privileged --build-arg BIN=onp-shutdown-agent
-FROM alpine:3.20 AS runtime-privileged
+FROM alpine:3.25 AS runtime-privileged
 RUN apk add --no-cache util-linux
 COPY --from=build /out/app /app
 ENTRYPOINT ["/app"]
