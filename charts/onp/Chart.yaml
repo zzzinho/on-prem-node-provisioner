@@ -4,6 +4,8 @@ description: |-
   On-Prem Node Provisioner — a Kubernetes controller that wakes idle physical
   nodes via Wake-on-LAN when pods are pending and powers them off when empty.
 type: application
+# The CRDs validate with CEL rules, on by default since 1.25.
+kubeVersion: ">=1.25.0-0"
 version: 0.10.0
 appVersion: "0.10.0"
 keywords:
