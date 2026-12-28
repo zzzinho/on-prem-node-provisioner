@@ -14,7 +14,7 @@
 
 ### 배경: on-prem에서의 노드 스케일링
 
-Kubernetes 클러스터의 노드 수를 워크로드에 맞게 조절하는 일은 클라우드에서는 잘 풀린 문제. AWS/GCP/Azure에는 [Cluster Autoscaler (CA)](https://github.com/kubernetes/autoscaler)와 [Karpenter](https://karpenter.sh/)가 있고, 두 도구 모두 "필요하면 새 VM을 만들고, 안 쓰면 지운다"는 전제 위에 만들어진 도구.
+Kubernetes 클러스터의 노드 수를 워크로드에 맞게 조절하는 일은 클라우드에서는 잘 풀린 문제. AWS/GCP/Azure에는 [Cluster Autoscaler (CA)](https://github.com/kubernetes/autoscaler)와 [Karpenter](https://karpenter.sh/)가 있고, 두 도구 모두 "필요하면 새 VM을 만들고, 안 쓰면 지운다"는 전제 위에 만들어짐.
 
 on-prem 환경에서는 이 전제가 깨짐. 물리 노드는 **만들고 지우는 자원이 아니라, 켜고 끄는 자원**임. 하드웨어 대수는 고정되어 있고, 비용은 "켜져 있는 시간"에 비례 (전력, 냉각, 소음, 그리고 홈랩이라면 가족의 불만). 그래서 on-prem 노드 스케일링의 본질은 다음 둘로 좁혀짐:
 
