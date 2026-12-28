@@ -13,9 +13,9 @@ import (
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
 
-// TestStateCollectorNodesTotal: Machines are counted by their first matching pool
+// TestStateCollectorMachines: Machines are counted by their first matching pool
 // and state; a Machine matching no pool lands under "<none>".
-func TestStateCollectorNodesTotal(t *testing.T) {
+func TestStateCollectorMachines(t *testing.T) {
 	scheme := newScheme(t)
 	pool := nodePool("edge", sdLabels, nil)
 	ready := sdMachine("a", v1alpha1.MachineStateReady, nil)
@@ -32,24 +32,24 @@ func TestStateCollectorNodesTotal(t *testing.T) {
 	c := NewStateCollector(cl)
 
 	expected := `
-# HELP onp_nodes_total Number of Machines by pool and lifecycle state.
-# TYPE onp_nodes_total gauge
-onp_nodes_total{pool="edge",state="Ready"} 1
-onp_nodes_total{pool="edge",state="Off"} 1
-onp_nodes_total{pool="edge",state="Booting"} 0
-onp_nodes_total{pool="edge",state="Draining"} 0
-onp_nodes_total{pool="edge",state="ShuttingDown"} 0
-onp_nodes_total{pool="edge",state="Failed"} 0
-onp_nodes_total{pool="<none>",state="Ready"} 1
-onp_nodes_total{pool="<conflict>",state="Ready"} 1
-onp_nodes_total{pool="dup",state="Off"} 0
-onp_nodes_total{pool="dup",state="Booting"} 0
-onp_nodes_total{pool="dup",state="Ready"} 0
-onp_nodes_total{pool="dup",state="Draining"} 0
-onp_nodes_total{pool="dup",state="ShuttingDown"} 0
-onp_nodes_total{pool="dup",state="Failed"} 0
+# HELP onp_machines Number of Machines by pool and lifecycle state.
+# TYPE onp_machines gauge
+onp_machines{pool="edge",state="Ready"} 1
+onp_machines{pool="edge",state="Off"} 1
+onp_machines{pool="edge",state="Booting"} 0
+onp_machines{pool="edge",state="Draining"} 0
+onp_machines{pool="edge",state="ShuttingDown"} 0
+onp_machines{pool="edge",state="Failed"} 0
+onp_machines{pool="<none>",state="Ready"} 1
+onp_machines{pool="<conflict>",state="Ready"} 1
+onp_machines{pool="dup",state="Off"} 0
+onp_machines{pool="dup",state="Booting"} 0
+onp_machines{pool="dup",state="Ready"} 0
+onp_machines{pool="dup",state="Draining"} 0
+onp_machines{pool="dup",state="ShuttingDown"} 0
+onp_machines{pool="dup",state="Failed"} 0
 `
-	if err := testutil.CollectAndCompare(c, strings.NewReader(expected), "onp_nodes_total"); err != nil {
+	if err := testutil.CollectAndCompare(c, strings.NewReader(expected), "onp_machines"); err != nil {
 		t.Error(err)
 	}
 }

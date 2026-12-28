@@ -10,11 +10,12 @@ metadata:
 spec:
   # The Node.name this Machine maps to (the node must already be joined).
   nodeName: worker-1
-  # Resource capacity for fit checks while the node is OFF (kubelet's reported
-  # capacity is unavailable when powered down), so set it to the real values.
+  # Resources for fit checks while the node is OFF. Set it to the allocatable that
+  # the Node reports while it is on, not to the size of the hardware:
+  #   kubectl get node worker-1 -o jsonpath='{.status.allocatable}'
   capacity:
     cpu: "8"
-    memory: 32Gi
+    memory: 31Gi
   # Extra node labels used in fit simulation (e.g. to satisfy a pod nodeSelector).
   labels:
     kubernetes.io/hostname: worker-1

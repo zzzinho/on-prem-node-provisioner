@@ -4,7 +4,7 @@
 // controller-runtime's shared registry, so they appear on the manager's existing
 // /metrics endpoint with no extra server.
 //
-// The two current-state gauges (onp_nodes_total, onp_pending_unschedulable) are
+// The two current-state gauges (onp_machines, onp_pending_unschedulable) are
 // not here: they are computed at scrape time by a Collector that lists live
 // objects, which lives in internal/controller because it reuses that package's
 // pool-membership and unschedulable predicates.

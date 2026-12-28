@@ -20,7 +20,9 @@ spec:
   # When ONP may power a node off. WhenEmpty is the only policy.
   disruption:
     consolidationPolicy: WhenEmpty
-    consolidateAfter: 5m
+    # How long a node must stay empty. Unset, ONP powers no node off by itself.
+    # Set it only after you have seen the pool's nodes come back through WoL.
+    # consolidateAfter: 5m
     # Most nodes ONP may drain at once in this pool (default 1 = serial).
     maxConcurrent: 1
   # Rate-limit scale decisions.

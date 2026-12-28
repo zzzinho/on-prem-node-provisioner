@@ -60,8 +60,8 @@ func TestScaleUpGuardsUseFreshState(t *testing.T) {
 			if woken := wokenMachines(t, cl); woken["g2"] {
 				t.Fatalf("g2 woken from a stale cache (woken=%v)", woken)
 			}
-			if res.RequeueAfter == 0 {
-				t.Error("RequeueAfter = 0, want a re-check once the guard lifts")
+			if res.RequeueAfter == 0 || res.RequeueAfter > noFitRequeue {
+				t.Errorf("RequeueAfter = %s, want a re-check within %s: another pool may have a Machine to wake", res.RequeueAfter, noFitRequeue)
 			}
 		})
 	}

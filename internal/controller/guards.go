@@ -236,7 +236,7 @@ func deletableNode(ctx context.Context, c client.Client, m *v1alpha1.Machine) (n
 
 // poweredOffByONP returns when ONP confirmed its own power-off of the Machine
 // (reconcileShuttingDown), and false when the Machine went Off some other way —
-// node loss, initialization — or before status.powerOffTime was recorded.
+// node loss, initialization — or has no status.powerOffTime.
 func poweredOffByONP(m *v1alpha1.Machine) (time.Time, bool) {
 	c := meta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
 	if c == nil || c.Reason != reasonPoweredOff || m.Status.PowerOffTime == nil {

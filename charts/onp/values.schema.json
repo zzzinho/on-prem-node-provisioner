@@ -24,10 +24,16 @@
   "additionalProperties": false,
   "properties": {
     "nameOverride": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "fullnameOverride": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "global": {
       "type": "object"
@@ -61,8 +67,7 @@
       "required": [
         "pullPolicy",
         "registry",
-        "repository",
-        "tag"
+        "repository"
       ]
     },
     "imagePullSecrets": {
@@ -154,8 +159,7 @@
             }
           },
           "required": [
-            "enabled",
-            "existingSecret"
+            "enabled"
           ]
         },
         "resources": {

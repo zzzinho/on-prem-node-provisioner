@@ -191,7 +191,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The current-state gauges (onp_nodes_total, onp_pending_unschedulable) are
+	// The current-state gauges (onp_machines, onp_pending_unschedulable) are
 	// computed at scrape time from the manager's cache; the event-driven metrics
 	// register themselves in internal/metrics' init.
 	ctrlmetrics.Registry.MustRegister(controller.NewStateCollector(mgr.GetClient()))

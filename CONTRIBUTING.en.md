@@ -18,8 +18,9 @@ Thank you for your interest in ONP. This document explains how to build and test
 ## Development environment
 
 - Go: the version in the `go` directive of [`go.mod`](go.mod)
+- `make`, `bash`, and `jq` (`make test` runs `scripts/check-existing-objects.sh`)
 - Helm 3 or later (for `helm lint`)
-- Docker buildx (only if you build the images yourself)
+- Docker buildx (only if you build the images). To build for arm64 and amd64 together, you also need QEMU to run the other architecture. Docker Desktop includes it.
 
 You do not install `controller-gen` separately, because the `tool` directive in `go.mod` pins it. `make manifests` and `make generate` run it with `go tool controller-gen`.
 
@@ -38,9 +39,14 @@ The unit tests use controller-runtime's fake client, so they need no cluster and
 gofmt -l ./api ./cmd ./internal   # must print nothing
 go test -race ./...
 helm lint charts/onp
+./scripts/check-event-reasons.sh   # the Event list in the README matches the code
 ```
 
-CI also runs `govulncheck` and checks that the three images build for linux/amd64 and linux/arm64, without pushing them. To check the builds on your machine, run `make docker-check`.
+CI also runs `govulncheck` and checks that the three images build for linux/amd64 and linux/arm64, without pushing them. To run the same check as CI on your machine, set `PLATFORM`. The default is only `linux/amd64`.
+
+```bash
+make docker-check PLATFORM=linux/amd64,linux/arm64
+```
 
 ## Generated files
 
@@ -82,7 +88,9 @@ For tests that need real hardware (WoL wake, power-off), see the scenarios in [`
 
 A maintainer follows these steps.
 
-1. Open a PR that raises `version` and `appVersion` in `charts/onp/Chart.yaml` to the same new version, and merge it into `main`.
+1. Open a PR that raises the version, and merge it into `main`. Change the following places.
+   - `version` and `appVersion` in `charts/onp/Chart.yaml`. The two values must be the same.
+   - `--version` in the install command of `README.md` and `README.en.md`, and the tested scope in "Project status"
 2. Create the tag `v<version>` on the merged commit and push it.
 
    ```bash
@@ -95,7 +103,7 @@ A maintainer follows these steps.
 
 If a release fails partway, re-run the failed jobs on the Actions page. The workflow skips images and charts that are already published and never overwrites them. If you must change the code, do not move the tag. Release a new version.
 
-**After you publish the packages for the first time**, make them public. A new GHCR package is private, so other people cannot pull it. For each of the four packages (`onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, and `charts/onp`), open Package settings, select Change visibility, and select Public. You cannot make a public package private again ([GitHub documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
+**After you publish a package under a new name for the first time**, check that you can pull it without logging in. The four current packages (`onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, and `charts/onp`) were public from the first release. If the new package is private, open its Package settings, select Change visibility, and select Public. You cannot make a public package private again ([GitHub documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
 
 ## Security issues
 
