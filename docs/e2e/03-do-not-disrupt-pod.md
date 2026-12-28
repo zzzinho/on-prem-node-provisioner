@@ -1,14 +1,14 @@
 # 03 — do-not-disrupt 파드 + drain hard-guard
 
-> **`onp.zzzinho.github.io/do-not-disrupt: "true"` 파드가 있는 노드는 자동 축소 대상에서 빠지고(노드를 non-empty 로 취급), 수동 drain 을 걸어도 `force=false` 면 그 파드를 evict 하지 않아 노드가 안 비워지고, drain 타임아웃 뒤 uncordon 되어 `Ready` 로 돌아온다.** 보호 파드는 한 번도 안 내려간다.
+> **`onp.zzzinho.github.io/do-not-disrupt: "true"` 파드가 있는 노드는 자동 축소 대상에서 빠지고(노드를 non-empty 로 취급), 수동 drain 을 걸어도 `force=false` 면 그 파드를 evict 하지 않아 노드가 안 비워지고, drain 타임아웃 뒤 uncordon 되어 `Ready` 로 돌아옴.** 보호 파드는 한 번도 안 내려감.
 
 ## 기능
 
-ONP 는 "비었나(emptiness)"와 "evict 대상(evictability)"을 분리한다. do-not-disrupt 파드는 **workload 로 카운트**(노드가 안 비었다고 봄)되고, drain 시에는 `drain.force=false` 면 evict 목록에서 제외된다. 결과적으로 그 파드는 자동·수동 어느 경로로도 내려가지 않는다.
+ONP 는 "비었나(emptiness)"와 "evict 대상(evictability)"을 분리함. do-not-disrupt 파드는 **workload 로 카운트**(노드가 안 비었다고 봄)되고, drain 시에는 `drain.force=false` 면 evict 목록에서 제외됨. 결과적으로 그 파드는 자동·수동 어느 경로로도 내려가지 않음.
 
 ## 목적
 
-CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" 안전 규칙. 보호 파드가 있는 노드를 실수로 비우지 않고, 끝나지 않은 drain 을 전원 차단으로 이어 가지 않는다.
+CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" 안전 규칙. 보호 파드가 있는 노드를 실수로 비우지 않고, 끝나지 않은 drain 을 전원 차단으로 이어 가지 않음.
 
 ## 예상 결과
 
@@ -17,7 +17,7 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
 
 ## 재현 방법
 
-1. worker-1 이 Ready 일 때 보호 파드를 Deployment 로 만든다. `kubectl run` 으로 만들지 않는다. 컨트롤러가 없는 파드는 do-not-disrupt 가 없어도 drain 이 내리지 않아, 무엇이 막았는지 구분할 수 없다.
+1. worker-1 이 Ready 일 때 보호 파드를 Deployment 로 만들 것. `kubectl run` 으로 만들지 말 것. 컨트롤러가 없는 파드는 do-not-disrupt 가 없어도 drain 이 내리지 않아, 무엇이 막았는지 구분할 수 없음.
 
    ```bash
    kubectl apply -f - <<'EOF'
@@ -31,7 +31,7 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
          labels: { app: guarded }
          annotations: { onp.zzzinho.github.io/do-not-disrupt: "true" }
        spec:
-         # worker-1 을 선호할 뿐이다. 05 에서 evict 되면 cp-1 에 다시 뜬다.
+         # worker-1 을 선호할 뿐임. 05 에서 evict 되면 cp-1 에 다시 뜸.
          affinity:
            nodeAffinity:
              preferredDuringSchedulingIgnoredDuringExecution:
@@ -69,10 +69,10 @@ CLAUDE.md 의 "조용히 데이터를 잃는 기본값은 만들지 않는다" �
    curl -s localhost:8080/metrics | grep 'onp_drain_failure_total{reason="drain_timeout"}'
    ```
 
-4. 정리(05 를 이어서 한다면 남겨 둔다):
+4. 정리(05 를 이어서 한다면 남겨 둘 것):
 
    ```bash
    kubectl delete deployment guarded
    ```
 
-> 강제로 내려야 한다면 `drain.force=true` 로 면제를 해제한다 → 05(drain-force) 참고.
+> 강제로 내려야 한다면 `drain.force=true` 로 면제 해제 → 05(drain-force) 참고.
