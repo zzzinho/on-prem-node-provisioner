@@ -77,7 +77,7 @@ spec:
     labels: { onp.zzzinho.github.io/pool: edge }  # labels to add to the Node after it wakes
   disruption:
     consolidationPolicy: WhenEmpty
-    # consolidateAfter: 5m       # how long a node is empty before ONP powers it off. Turn it on in step 5
+    # consolidateAfter: 5m       # power off a node that is empty for this long. Turn it on in step 5
 ---
 apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: Machine
@@ -105,7 +105,7 @@ kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
 Create a Pod that needs this node, and the node comes back on.
 
 ```bash
-kubectl apply -f - <<'YAML'
+kubectl apply -f - <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: demo }
@@ -116,7 +116,7 @@ spec:
     spec:
       nodeSelector: { onp.zzzinho.github.io/pool: edge }
       containers: [{ name: demo, image: nginx }]
-YAML
+EOF
 kubectl get machines -w          # Off → Booting → Ready
 ```
 
@@ -150,7 +150,6 @@ ONP is still at 0.x, so versions may contain incompatible changes.
 
 ## Documentation
 
-- [Operating ONP](docs/operations.en.md)
 - [Moving from 0.9.0 or earlier](docs/upgrade-from-0.9.en.md)
 - [Design document](docs/DESIGN.en.md), [Roadmap](ROADMAP.md) (Korean)
 - [Contributing](CONTRIBUTING.en.md), [Reporting a vulnerability](SECURITY.en.md)

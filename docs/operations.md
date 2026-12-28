@@ -2,7 +2,7 @@
 
 [English](operations.en.md)
 
-설치 뒤에 찾아보는 내용. 처음 설치한다면 [README](../README.md) 부터.
+처음 설치한다면 [README](../README.md) 부터.
 
 ## 동작 상세
 

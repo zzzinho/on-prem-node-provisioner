@@ -77,7 +77,7 @@ spec:
     labels: { onp.zzzinho.github.io/pool: edge }  # 깨운 Node 에 붙일 라벨
   disruption:
     consolidationPolicy: WhenEmpty
-    # consolidateAfter: 5m       # 비어 있으면 자동으로 끌 때까지의 시간. 5에서 켜기
+    # consolidateAfter: 5m       # 노드가 이만큼 비어 있으면 끔. 5단계에서 켜기
 ---
 apiVersion: onp.zzzinho.github.io/v1alpha1
 kind: Machine
@@ -105,7 +105,7 @@ kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
 이 노드가 필요한 파드를 만들면 다시 켜짐.
 
 ```bash
-kubectl apply -f - <<'YAML'
+kubectl apply -f - <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: demo }
@@ -116,7 +116,7 @@ spec:
     spec:
       nodeSelector: { onp.zzzinho.github.io/pool: edge }
       containers: [{ name: demo, image: nginx }]
-YAML
+EOF
 kubectl get machines -w          # Off → Booting → Ready
 ```
 
@@ -150,7 +150,6 @@ kubectl delete deployment demo
 
 ## 문서
 
-- [운영 안내](docs/operations.md)
 - [0.9.0 이하에서 옮기기](docs/upgrade-from-0.9.md)
 - [설계 문서](docs/DESIGN.md), [로드맵](ROADMAP.md)
 - [기여 방법](CONTRIBUTING.md), [보안 취약점 신고](SECURITY.md)

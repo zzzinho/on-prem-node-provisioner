@@ -2,7 +2,7 @@
 
 [한국어](operations.md)
 
-Reference for after the installation. To install ONP for the first time, start with the [README](../README.en.md).
+To install ONP for the first time, start with the [README](../README.en.md).
 
 ## Behavior in detail
 
