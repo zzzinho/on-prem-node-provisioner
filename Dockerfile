@@ -4,7 +4,7 @@
 # Pinned to the toolchain in go.mod so the build never silently downloads another.
 # Build on the native platform and cross-compile via GOARCH (pure-Go, CGO off),
 # so building a linux/amd64 image on an arm64 host needs no slow emulation.
-FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
 
 WORKDIR /src
 

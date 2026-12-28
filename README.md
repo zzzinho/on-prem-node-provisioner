@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
+[![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)](go.mod)
 [![API](https://img.shields.io/badge/API-onp.zzzinho.github.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
 
 ONP 는 꺼져 있는 on-prem 물리 노드를 필요할 때 Wake-on-LAN 으로 켜고, 비면 drain 한 뒤 전원을 끄는 Kubernetes 컨트롤러. 켤 노드는 노드 사용률이 아니라 스케줄되지 못한 파드의 spec 을 보고 결정.

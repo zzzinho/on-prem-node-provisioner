@@ -30,11 +30,19 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/component-helpers/resource"
 	v1helper "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 )
+
+// comparisonOperators makes the Gt and Lt toleration operators count. The API
+// server admits them only with the TaintTolerationComparisonOperators feature
+// gate (alpha since Kubernetes 1.35), so a pod that carries one comes from a
+// cluster whose kube-scheduler evaluates it too. Everywhere else no pod uses them
+// and the value changes nothing.
+const comparisonOperators = true
 
 // Result is the outcome of a fit check. Reason is empty when Fits is true and
 // otherwise holds a short, human-readable explanation suitable for an Event or log.
@@ -80,7 +88,7 @@ func schedulable(pod *corev1.Pod, node *corev1.Node) string {
 		return ""
 	}
 	cordon := corev1.Taint{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectNoSchedule}
-	if v1helper.TolerationsTolerateTaint(pod.Spec.Tolerations, &cordon) {
+	if v1helper.TolerationsTolerateTaint(logr.Discard(), pod.Spec.Tolerations, &cordon, comparisonOperators) {
 		return ""
 	}
 	return "node is cordoned"
@@ -103,9 +111,11 @@ func matchesNodeAffinity(pod *corev1.Pod, node *corev1.Node) string {
 // filter excludes it.
 func toleratesHardTaints(pod *corev1.Pod, node *corev1.Node) string {
 	if taint, untolerated := v1helper.FindMatchingUntoleratedTaint(
+		logr.Discard(), // a non-numeric value under Gt/Lt is a plain non-fit, told by the Reason
 		node.Spec.Taints,
 		pod.Spec.Tolerations,
 		isHardTaint,
+		comparisonOperators,
 	); untolerated {
 		return fmt.Sprintf("untolerated taint {key=%s effect=%s}", taint.Key, taint.Effect)
 	}
