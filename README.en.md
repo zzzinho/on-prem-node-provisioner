@@ -168,7 +168,7 @@ kubectl create namespace onp-system
 # If your cluster enforces Pod Security Admission
 kubectl label ns onp-system pod-security.kubernetes.io/enforce=privileged
 
-helm install onp oci://ghcr.io/zzzinho/charts/onp --version 0.10.0 -n onp-system
+helm install onp oci://ghcr.io/zzzinho/charts/onp --version 0.11.0 -n onp-system
 kubectl -n onp-system get deploy,ds,pods
 ```
 
@@ -324,6 +324,7 @@ ONP's defaults avoid silent data loss. When ONP cannot tell whether a node is of
 | `controller.shutdownTimeout` | `5m` | If a node that ONP told to power off does not become NotReady within this time, its Machine moves to `Failed`. While the Node is Ready, ONP does not try to power it off again and waits for a person to act. If the Node becomes NotReady after this failure, ONP moves the Machine to `Off`, and wakes it again if there is a pending Pod. |
 | `controller.nodeLossGracePeriod` | `1m` | If the Node of a Ready node stays NotReady for this long, ONP treats the Machine as `Off` so that it can be woken again. The same applies to a node that becomes NotReady after its Machine moved to `Failed` with `ShutdownTimeout` or `TemplateRejected`. |
 | `controller.replicas` / `controller.leaderElect` | `1` / `true` | Keep it on even with one replica. When a node stops answering, Kubernetes starts a new controller on another node, but the old one may still be running. The Lease keeps only one of them active. More than one replica requires it. |
+| `controller.resources` | memory limit `128Mi` | Raise the memory limit on clusters with thousands of Pods. The peak usage measured with 8,000 Pods was 110 to 135 MiB. Over the limit, the controller restarts again and again (`OOMKilled`). |
 | `wolAgent.port` | `9119` | Must be 1024 or higher. Port of the wol-agent. The agent listens on it on the host network, and the Service and the controller use the same number. |
 | `wolAgent.auth.enabled` | `true` | Bearer token authentication between the controller and the wol-agent. The chart creates the token Secret and keeps it across upgrades. |
 | `wolAgent.auth.existingSecret` | `""` | Use this for a Secret that you created yourself (key `token`). Renderers that cannot query the cluster, such as `helm template` and Argo CD, generate a new token on every render, so set this value there. |
@@ -346,7 +347,7 @@ helm upgrade onp oci://ghcr.io/zzzinho/charts/onp --version <version> -n onp-sys
 
 - Pass the same values that you used for the installation (`--set` or `-f <values file>`) again. Do not use `--reuse-values`. It also passes the defaults of the old chart, so rendering fails if the new chart removed a key.
 - If a controller runs with `controller.leaderElect: false`, scale it down before `helm upgrade` with `kubectl -n onp-system scale deploy/onp-controller --replicas=0`. That controller does not look at the Lease, so it could power nodes on and off at the same time as the new one. If Helm 4 fails with a conflict on `.spec.replicas`, add `--force-conflicts`.
-- When you upgrade from 0.10.0, the metric `onp_nodes_total` becomes `onp_machines`. The labels and values stay the same. Change the name in your dashboards and alerts.
+- When you upgrade from 0.10.0, the metric `onp_nodes_total` becomes `onp_machines`. The labels and values stay the same. Change the name in your dashboards and alerts. The controller-runtime metric `workqueue_depth` gains a `priority` label.
 - If you deploy with Argo CD, it syncs `crds/` too, so you do not apply the CRDs separately. The CRDs carry `argocd.argoproj.io/sync-options: Prune=false`, so Argo CD does not prune them even if you switch to a revision without the CRD files. (Deleting the CRDs would delete every Machine and NodePool.)
 
 ### Uninstalling
@@ -479,8 +480,8 @@ Current limits:
 
 ONP is still at 0.x, and the API is `v1alpha1`. The CRDs, the Helm values, and the behavior may change in incompatible ways between versions.
 
-- **Tested on real hardware**: versions up to 0.9.0. Wake, Pod scheduling, drain, and power-off were tested on a microk8s cluster with one WoL node.
-- **Covered only by automated tests**: `Failed` recovery from 0.9.0, and the behavior that is new in 0.10.0. For example, automatic scale-down stops when a Pod arrives, ONP protects Pods without a controller, and wakes that did not help a Pod become less frequent.
+- **Tested on real hardware**: versions up to 0.10.0. Wake, Pod scheduling, drain, power-off, automatic scale-down that stops when a Pod arrives, and the move from 0.9.0 were tested on a microk8s cluster with one WoL node.
+- **Covered only by automated tests**: `Failed` recovery, the protection of Pods without a controller, less frequent wakes for a Pod that earlier wakes did not help, and the Kubernetes library update in 0.11.0.
 - **Not tested yet**: pools that power several nodes on and off together, arm64 nodes, and distributions other than microk8s.
 
 The changes in each version, the test records, and future plans are in [`ROADMAP.md`](ROADMAP.md) (Korean).
