@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	celgo "github.com/google/cel-go/cel"
+	celgo "cel.dev/cel-go/cel"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apiserver/pkg/cel/environment"
@@ -38,7 +38,7 @@ func collectRules(props *apiextensionsv1.JSONSchemaProps, rules *[]string) {
 // TestRulesCompileWithTheOldestSupportedCELEnvironment keeps the rules to the
 // functions a 1.25 API server has, so the CRD does not need a newer cluster.
 func TestRulesCompileWithTheOldestSupportedCELEnvironment(t *testing.T) {
-	env := environment.MustBaseEnvSet(oldestCELKubernetes, true).NewExpressionsEnv()
+	env := environment.MustBaseEnvSet(oldestCELKubernetes).NewExpressionsEnv()
 	env, err := env.Extend(celgo.Variable("self", celgo.DynType), celgo.Variable("oldSelf", celgo.DynType))
 	if err != nil {
 		t.Fatal(err)

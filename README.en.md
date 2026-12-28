@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzzinho/on-prem-node-provisioner/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
+[![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)](go.mod)
 [![API](https://img.shields.io/badge/API-onp.zzzinho.github.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
 
 ONP is a Kubernetes controller that wakes powered-off, on-prem physical nodes with Wake-on-LAN when you need them, and drains and powers them off when they are empty. It chooses which node to wake from the specs of the Pods that could not be scheduled, not from node utilization.

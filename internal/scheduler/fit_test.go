@@ -35,6 +35,13 @@ func pod(requests corev1.ResourceList) *corev1.Pod {
 	}
 }
 
+// tolerating builds a pod with one toleration.
+func tolerating(toleration corev1.Toleration) *corev1.Pod {
+	p := pod(nil)
+	p.Spec.Tolerations = []corev1.Toleration{toleration}
+	return p
+}
+
 func list(pairs ...string) corev1.ResourceList {
 	if len(pairs)%2 != 0 {
 		panic("list: odd number of arguments")
@@ -222,6 +229,18 @@ func TestFit(t *testing.T) {
 			pod:  pod(nil), // no toleration
 			node: node(ample(), nil, []corev1.Taint{{Key: "spot", Effect: corev1.TaintEffectPreferNoSchedule}}),
 			want: true,
+		},
+		{
+			name: "Gt toleration accepts a greater taint value",
+			pod:  tolerating(corev1.Toleration{Key: "sla", Operator: corev1.TolerationOpGt, Value: "950", Effect: corev1.TaintEffectNoSchedule}),
+			node: node(ample(), nil, []corev1.Taint{{Key: "sla", Value: "990", Effect: corev1.TaintEffectNoSchedule}}),
+			want: true,
+		},
+		{
+			name: "Gt toleration rejects an equal taint value",
+			pod:  tolerating(corev1.Toleration{Key: "sla", Operator: corev1.TolerationOpGt, Value: "950", Effect: corev1.TaintEffectNoSchedule}),
+			node: node(ample(), nil, []corev1.Taint{{Key: "sla", Value: "950", Effect: corev1.TaintEffectNoSchedule}}),
+			want: false,
 		},
 		{
 			name: "passes every predicate together",
