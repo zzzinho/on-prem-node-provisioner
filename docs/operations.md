@@ -255,6 +255,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   - `minNodes` 나 `maxConcurrent` 에 걸리면 `ScaleDownBlocked` Event 에 이유가 나옴. `onp.zzzinho.github.io/always-on`, `onp.zzzinho.github.io/do-not-disrupt`, `cooldown.scaleDown` 은 Event 없이 막음.
   - 끄려던 노드에 파드가 붙으면 `ScaleDownAborted` Event 를 남기고 `Ready` 로 복귀. 실패가 아니므로 `onp_drain_failure_total` 로 세지 않음. 노드가 다시 `consolidateAfter` 동안 비어 있으면 끔.
   - 빈 노드에 cordon 을 걸지 못해도(admission webhook 이 Node 수정을 거부하는 경우 등) `ScaleDownAborted` 가 나고, 메시지에 `not cordoned` 가 나옴. 거부된 이유는 컨트롤러 로그의 `cordon node` 에러에 있음. 원인을 고칠 때까지 `consolidateAfter` 와 `cooldown.scaleDown` 간격으로 되풀이.
+- **`drain-now` 로 끈 노드가 곧바로 다시 켜짐**: 내린 파드가 갈 다른 노드가 없어 ONP 가 그 파드를 위해 노드를 깨운 것.
 - **shutdown-agent 가 뜨지 않음**: 노드에 `onp.zzzinho.github.io/managed=true` 가 있는지, 네임스페이스가 privileged 파드를 허용하는지 확인.
 - **Machine 이 `Failed`**: `kubectl describe machine <이름>` 의 `Ready` condition 에서 reason 을 보고 원인 해결. status 수동 수정 금지.
 

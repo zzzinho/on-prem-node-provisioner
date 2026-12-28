@@ -255,6 +255,7 @@ Some Events report a condition that the controller finds again on every check (`
   - If `minNodes` or `maxConcurrent` blocks it, the `ScaleDownBlocked` Event gives the reason. `onp.zzzinho.github.io/always-on`, `onp.zzzinho.github.io/do-not-disrupt`, and `cooldown.scaleDown` block it without an Event.
   - If a Pod arrives on a node that ONP is about to power off, ONP records a `ScaleDownAborted` Event and returns the Machine to `Ready`. This is not a failure, so `onp_drain_failure_total` does not count it. ONP powers off the node after it has been empty for `consolidateAfter` again.
   - If ONP cannot cordon an empty node (for example, an admission webhook refuses the change to the Node), it also records `ScaleDownAborted`, and the message contains `not cordoned`. The reason for the refusal is in the `cordon node` error in the controller log. Until you fix the cause, this repeats at the interval of `consolidateAfter` and `cooldown.scaleDown`.
+- **A node powered off with `drain-now` comes back on right away**: the evicted Pods had no other node to run on, so ONP woke the node for them.
 - **The shutdown-agent does not run**: check that the node has `onp.zzzinho.github.io/managed=true` and that the namespace allows privileged Pods.
 - **A Machine is `Failed`**: find the reason in the `Ready` condition in `kubectl describe machine <name>`, and fix the cause. Do not edit the status by hand.
 
