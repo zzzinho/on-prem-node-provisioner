@@ -103,7 +103,7 @@ make manifests  # config/crd/bases, charts/onp/crds, config/rbac/role.yaml
 
 중간에 실패하면 Actions 화면에서 실패한 job 을 다시 실행. 이미 올라간 이미지와 차트는 건너뛰고 덮어쓰지 않음. 코드를 고쳐야 한다면 태그를 옮기지 말고 새 버전을 낼 것.
 
-**패키지를 처음 올린 뒤**에는 공개로 바꿔야 함. GHCR 패키지는 처음에 비공개라서 다른 사람이 받을 수 없음. `onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, `charts/onp` 네 패키지의 Package settings 에서 Change visibility 로 Public 선택. 공개로 바꾼 패키지는 다시 비공개로 돌릴 수 없음([GitHub 문서](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
+**새 이름의 패키지를 처음 올린 뒤**에는 로그인하지 않은 상태로 받을 수 있는지 확인할 것. 지금의 네 패키지(`onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, `charts/onp`)는 첫 릴리스 때부터 공개 상태였음. 비공개로 올라갔다면 그 패키지의 Package settings 에서 Change visibility 로 Public 선택. 공개로 바꾼 패키지는 다시 비공개로 돌릴 수 없음([GitHub 문서](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
 
 ## 보안 문제
 

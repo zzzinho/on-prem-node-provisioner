@@ -365,11 +365,13 @@ kubectl get nodes                               # 모두 Ready 이고 Scheduling
 
 끝내 켜지지 않는 노드에 cordon 이 남았으면 2 뒤에 `kubectl uncordon <node>` 로 해제.
 
-**2. ONP 제거.** `helm uninstall` 은 CRD 와 Machine·NodePool 을 남김. 다시 설치할 생각이면 여기서 중단. 다시 설치할 때는 [업그레이드](#업그레이드)처럼 새 버전의 CRD 를 먼저 적용. Helm 은 이미 있는 CRD 를 건너뜀.
+**2. ONP 제거.** `helm uninstall` 은 CRD 와 Machine·NodePool 을 남김.
 
 ```bash
 helm uninstall onp -n onp-system --wait
 ```
+
+다시 설치할 생각이면 여기서 중단. 다시 설치할 때는 [업그레이드](#업그레이드)처럼 새 버전의 CRD 를 먼저 적용. Helm 은 이미 있는 CRD 를 건너뜀.
 
 **3. CRD 와 라벨 삭제.** CRD 를 지우면 모든 Machine 과 NodePool 이 함께 지워지고 되돌릴 수 없음. 필요하면 먼저 `kubectl get machines.onp.zzzinho.github.io,nodepools.onp.zzzinho.github.io -o yaml` 로 백업.
 
@@ -388,7 +390,7 @@ kubectl delete namespace onp-system   # 다른 것을 함께 두지 않았을 �
 
 | 메트릭 | 종류 | 설명 |
 |---|---|---|
-| `onp_machines{pool,state}` | gauge | 풀·상태별 Machine 수 |
+| `onp_machines{pool,state}` | gauge | 풀·상태별 Machine 수. 0.10.0 에서는 이름이 `onp_nodes_total` |
 | `onp_scale_up_latency_seconds` | histogram | power-on 부터 Node Ready 까지 걸린 시간 |
 | `onp_power_on_total{provider,result}` | counter | power-on 명령 수 (`result`: `success`, `error`) |
 | `onp_drain_failure_total{reason}` | counter | 실패한 drain·power-off 수 (`reason`: `drain_timeout`, `shutdown_timeout`) |
@@ -413,7 +415,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
     - `ScaleUpBlocked`: 맞는 Machine 이 있지만 풀이 `maxNodes` 에 도달.
     - `ScaleUpFutile`: 켠 노드가 비어 있었는데도 파드가 올라가지 않았고, 깨우거나 기다릴 다른 Machine 이 없음. 헛되이 켠 Machine 은 다시 깨우지 않을 시각을, 나머지 Machine 은 깨울 수 없는 이유를 표시. 헛되이 켠 Machine 부터 합쳐서 다섯 대까지. 파드의 `FailedScheduling` Event 에서 원인(바인딩되지 않은 PVC, topology spread, 파드 간 affinity 등)을 찾아 해결. 그 시각 전에 다시 깨우려면 파드를 다시 만들거나 Machine 에 `onp.zzzinho.github.io/wake-now` 추가.
   - 파드에 ONP 의 Event 가 없으면 `kubectl get nodepools,machines --show-labels` 확인. 다음 경우에는 파드에 Event 를 남기지 않음.
-    - 파드의 `PodScheduled` condition 이 `False`, reason `Unschedulable` 이 아님. 스케줄러가 아직 시도하지 않았거나 scheduling gate 가 남은 파드. ONP 는 이런 파드를 보지 않음.
+    - 파드의 `PodScheduled` condition 이 `False`, reason `Unschedulable` 이 아님. 예: 스케줄러가 아직 시도하지 않은 파드, scheduling gate 가 남은 파드, 스케줄러 오류(`SchedulerError`)가 난 파드. ONP 는 이런 파드를 보지 않음.
     - NodePool 이나 Machine 이 없거나, 어느 풀의 `machineSelector` 도 Machine 의 라벨과 맞지 않음. selector 자체가 잘못됐으면 NodePool 에 `InvalidSelector` Event 가 있음.
     - 맞는 Machine 이 있는 풀이 `cooldown.scaleUp` 을 기다리는 중. `kubectl get nodepool <이름> -o jsonpath='{.status.lastScaleUpTime} {.spec.cooldown.scaleUp}'` 의 시각에 cooldown 을 더한 때까지 그 풀의 Machine 을 깨우지 않음.
     - 맞는 Machine 이 다른 파드 때문에 이미 켜지는 중이거나 `Ready` 가 된 지 2분이 안 됨.

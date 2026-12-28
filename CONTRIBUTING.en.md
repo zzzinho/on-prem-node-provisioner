@@ -103,7 +103,7 @@ A maintainer follows these steps.
 
 If a release fails partway, re-run the failed jobs on the Actions page. The workflow skips images and charts that are already published and never overwrites them. If you must change the code, do not move the tag. Release a new version.
 
-**After you publish the packages for the first time**, make them public. A new GHCR package is private, so other people cannot pull it. For each of the four packages (`onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, and `charts/onp`), open Package settings, select Change visibility, and select Public. You cannot make a public package private again ([GitHub documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
+**After you publish a package under a new name for the first time**, check that you can pull it without logging in. The four current packages (`onp-controller`, `onp-wol-agent`, `onp-shutdown-agent`, and `charts/onp`) were public from the first release. If the new package is private, open its Package settings, select Change visibility, and select Public. You cannot make a public package private again ([GitHub documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
 
 ## Security issues
 

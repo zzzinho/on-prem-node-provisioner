@@ -13,9 +13,9 @@ import (
 	"github.com/zzzinho/on-prem-node-provisioner/api/v1alpha1"
 )
 
-// TestStateCollectorNodesTotal: Machines are counted by their first matching pool
+// TestStateCollectorMachines: Machines are counted by their first matching pool
 // and state; a Machine matching no pool lands under "<none>".
-func TestStateCollectorNodesTotal(t *testing.T) {
+func TestStateCollectorMachines(t *testing.T) {
 	scheme := newScheme(t)
 	pool := nodePool("edge", sdLabels, nil)
 	ready := sdMachine("a", v1alpha1.MachineStateReady, nil)
