@@ -31,8 +31,8 @@ Images:
    empty. Leave consolidateAfter out until you have seen the node come back by
    Wake-on-LAN.
 
-3) Try it. First check that the node wakes by Wake-on-LAN at all (step 1 of the
-   README's quick start): if it does not, someone has to power it on by hand.
+3) Try it. First check that the node wakes by Wake-on-LAN at all ("Checking
+   WoL" in docs/operations.en.md): if it does not, someone has to power it on by hand.
    Then check that a shutdown-agent runs on the node, since it does the power-off:
 
      kubectl -n {{ .Release.Namespace }} get pods -o wide --field-selector spec.nodeName=<node>

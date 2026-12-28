@@ -39,7 +39,7 @@ The unit tests use controller-runtime's fake client, so they need no cluster and
 gofmt -l ./api ./cmd ./internal   # must print nothing
 go test -race ./...
 helm lint charts/onp
-./scripts/check-event-reasons.sh   # the Event list in the README matches the code
+./scripts/check-event-reasons.sh   # the Event list in docs/operations matches the code
 ```
 
 CI also runs `govulncheck` and checks that the three images build for linux/amd64 and linux/arm64, without pushing them. To run the same check as CI on your machine, set `PLATFORM`. The default is only `linux/amd64`.

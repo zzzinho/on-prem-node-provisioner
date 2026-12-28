@@ -32,7 +32,7 @@ helm upgrade --install onp oci://ghcr.io/zzzinho/charts/onp --version <version> 
 kubectl -n onp-system rollout status deploy/onp-controller
 ```
 
-> 릴리스하지 않은 커밋을 검증한다면 [이미지를 직접 빌드](../../README.md#이미지-직접-빌드-선택)하고, `oci://…` 대신 `./charts/onp` 를 쓸 것. 이때 `--version` 은 빼고 `--set image.registry=<registry> --set image.repository=<path>` 를 줄 것.
+> 릴리스하지 않은 커밋을 검증한다면 [이미지를 직접 빌드](../operations.md#이미지-직접-빌드)하고, `oci://…` 대신 `./charts/onp` 를 쓸 것. 이때 `--version` 은 빼고 `--set image.registry=<registry> --set image.repository=<path>` 를 줄 것.
 >
 > **함정**: Helm 은 `helm upgrade` 시 `crds/` 의 CRD 를 갱신하지 않음(최초 install 만). 그래서 CRD 를 차트보다 먼저 적용할 것. 안 그러면 새 컨트롤러가 쓰는 status 필드가 저장되지 않음(`unknown field`).
 

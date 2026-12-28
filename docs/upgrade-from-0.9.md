@@ -2,7 +2,7 @@
 
 [English](upgrade-from-0.9.en.md)
 
-0.10.0 은 API 그룹 이름이 바뀌어 `helm upgrade` 로 올릴 수 없음. 이 문서의 순서대로 옮길 것. 0.10.0 이후의 업그레이드는 [README 의 업그레이드](../README.md#업그레이드)를 따를 것.
+0.10.0 은 API 그룹 이름이 바뀌어 `helm upgrade` 로 올릴 수 없음. 이 문서의 순서대로 옮길 것. 0.10.0 이후의 업그레이드는 [운영 안내의 업그레이드](operations.md#업그레이드)를 따를 것.
 
 ## API 그룹 이름
 
@@ -69,7 +69,7 @@ kubelet 의 `--node-labels` 로 `onp.io/managed` 나 `onp.io/always-on` 을 단�
 
 **4. 옛 ONP 를 지우고 새 버전 설치.** 먼저 `onp-values.yaml` 의 `image` 를 지울 것. 그러면 차트가 공개 이미지 `ghcr.io/zzzinho/<component>:0.10.0` 을 받음. 옛 `image.tag` 를 남기면 옛 이미지를 받음.
 
-[직접 빌드한 이미지](../README.md#이미지-직접-빌드-선택)를 쓴다면 `image` 를 지우지 말고, 새 이미지를 먼저 올린 뒤 `image.tag` 를 그 태그로 바꿀 것. 옛 이미지와 다른 태그를 쓸 것. 같은 태그를 다시 쓰면 이미지를 이미 받아 둔 노드에서 옛 바이너리가 뜨고, 새 객체를 읽지 못함.
+[직접 빌드한 이미지](operations.md#이미지-직접-빌드)를 쓴다면 `image` 를 지우지 말고, 새 이미지를 먼저 올린 뒤 `image.tag` 를 그 태그로 바꿀 것. 옛 이미지와 다른 태그를 쓸 것. 같은 태그를 다시 쓰면 이미지를 이미 받아 둔 노드에서 옛 바이너리가 뜨고, 새 객체를 읽지 못함.
 
 ```bash
 helm uninstall onp -n onp-system --wait

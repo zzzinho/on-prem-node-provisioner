@@ -39,7 +39,7 @@ make fmt        # gofmt -w .
 gofmt -l ./api ./cmd ./internal   # 출력이 없어야 함
 go test -race ./...
 helm lint charts/onp
-./scripts/check-event-reasons.sh   # README 의 Event 목록이 코드와 같은지
+./scripts/check-event-reasons.sh   # 운영 안내의 Event 목록이 코드와 같은지
 ```
 
 CI 는 이 밖에 `govulncheck` 를 돌리고, 이미지 셋이 linux/amd64 와 linux/arm64 로 빌드되는지 확인함(이미지를 올리지는 않음). 로컬에서 CI 와 같게 확인하려면 `PLATFORM` 지정. 기본값은 `linux/amd64` 하나.
