@@ -168,7 +168,7 @@ kubectl create namespace onp-system
 # Pod Security Admission 을 강제하는 클러스터라면
 kubectl label ns onp-system pod-security.kubernetes.io/enforce=privileged
 
-helm install onp oci://ghcr.io/zzzinho/charts/onp --version 0.10.0 -n onp-system
+helm install onp oci://ghcr.io/zzzinho/charts/onp --version 0.11.0 -n onp-system
 kubectl -n onp-system get deploy,ds,pods
 ```
 
@@ -324,6 +324,7 @@ ONP 의 기본값은 데이터를 조용히 잃지 않는 쪽. 노드가 꺼졌�
 | `controller.shutdownTimeout` | `5m` | 끈 노드가 이 안에 NotReady 가 안 되면 `Failed`. Node 가 Ready 인 동안은 다시 끄지 않고 사람을 기다림. 이 실패 뒤에 Node 가 NotReady 로 바뀌면 `Off` 로 옮기고, pending 파드가 있으면 다시 켬. |
 | `controller.nodeLossGracePeriod` | `1m` | Ready 노드의 Node 가 이만큼 NotReady 면 `Off` 로 보고 다시 깨울 수 있게 함. `ShutdownTimeout`·`TemplateRejected` 로 `Failed` 가 된 뒤에 NotReady 로 바뀐 노드도 동일. |
 | `controller.replicas` / `controller.leaderElect` | `1` / `true` | replica 가 하나여도 켜 두기. 노드가 응답하지 않으면 Kubernetes 가 다른 노드에 컨트롤러를 새로 띄우는데, 옛 컨트롤러가 아직 돌고 있을 수 있음. Lease 가 둘 중 하나만 동작하게 함. 여러 replica 에는 반드시 필요. |
+| `controller.resources` | 메모리 한도 `128Mi` | 파드가 수천 개인 클러스터에서는 메모리 한도 올리기. 파드 8,000개로 잰 최고 사용량이 110~135MiB. 한도를 넘으면 컨트롤러가 재시작을 반복함(`OOMKilled`). |
 | `wolAgent.port` | `9119` | wol-agent 의 포트. 1024 이상이어야 함. agent 가 호스트 네트워크에서 이 포트를 열고, Service 와 컨트롤러도 같은 번호를 사용. |
 | `wolAgent.auth.enabled` | `true` | 컨트롤러와 wol-agent 사이 bearer token 인증. 차트가 토큰 Secret 을 만들고 업그레이드 때도 유지. |
 | `wolAgent.auth.existingSecret` | `""` | 직접 만든 Secret(키 `token`)을 쓸 때. `helm template` 이나 Argo CD 처럼 클러스터를 조회할 수 없는 렌더러는 렌더할 때마다 새 토큰을 만들므로 이 값 지정 필요. |
@@ -346,7 +347,7 @@ helm upgrade onp oci://ghcr.io/zzzinho/charts/onp --version <version> -n onp-sys
 
 - 설치 때 준 값(`--set` 이나 `-f <values 파일>`)을 그대로 다시 지정. `--reuse-values` 는 사용 금지. 옛 차트의 기본값까지 넘겨, 새 차트에서 없어진 키가 있으면 렌더가 실패함.
 - `controller.leaderElect: false` 로 돌던 컨트롤러가 있으면 `helm upgrade` 전에 `kubectl -n onp-system scale deploy/onp-controller --replicas=0` 으로 축소. 그 컨트롤러는 Lease 를 보지 않아 새 컨트롤러와 동시에 노드를 켜고 끌 수 있음. Helm 4 가 `.spec.replicas` 충돌로 실패하면 `--force-conflicts` 추가.
-- 0.10.0 에서 올리면 메트릭 `onp_nodes_total` 의 이름이 `onp_machines` 로 바뀜. 라벨과 값은 동일. 대시보드와 알림의 이름 변경 필요.
+- 0.10.0 에서 올리면 메트릭 `onp_nodes_total` 의 이름이 `onp_machines` 로 바뀜. 라벨과 값은 동일. 대시보드와 알림의 이름 변경 필요. controller-runtime 의 메트릭 `workqueue_depth` 에는 `priority` 라벨이 추가됨.
 - Argo CD 로 배포하면 `crds/` 도 함께 sync 되므로 CRD 별도 적용은 불필요. CRD 에는 `argocd.argoproj.io/sync-options: Prune=false` 가 붙어 있어, CRD 파일이 없는 리비전으로 바꿔도 Argo CD 가 CRD 를 prune 하지 않음(CRD 가 지워지면 Machine·NodePool 도 모두 지워짐).
 
 ### 제거
@@ -453,7 +454,7 @@ kubectl get events --field-selector involvedObject.kind=Machine
   `Failed` 인 Machine 에 단 `onp.zzzinho.github.io/drain-now` 는 ONP 가 `DrainRefused` Event 를 남기고 삭제.
 
   `BootTimeout`·`PowerOnTimeout` 으로 `Failed` 가 된 Machine 은 `bootTimeout` 동안만 `maxNodes` 자리를 차지. 그 뒤에 노드가 올라오면(손으로 켠 경우 포함) 그 사이 깨운 다른 Machine 과 합쳐 `maxNodes` 를 넘을 수 있고, ONP 는 상한을 넘겼다는 이유로 노드를 끄지 않음. 손으로 켜거나 `wake-now` 를 달기 전에 풀에 켜진 노드 수 확인.
-- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸다는 뜻. Event 와 `DrainSucceeded` condition 의 메시지에 노드에 남은 파드가 세 개까지 이유와 함께 나옴. 컨트롤러가 없는 파드와 `onp.zzzinho.github.io/do-not-disrupt` 파드가 먼저 나오고, evict 가 허용되지 않은 파드(PodDisruptionBudget 을 확인), 아직 종료 중인 파드가 뒤를 이음. 앞의 둘은 파드를 지우거나 `drain.force` 로 내리기. 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않음.
+- **`DrainTimeout` Event 가 남**: drain 이 `drain.timeoutSeconds` 안에 끝나지 않아 노드를 끄지 않고 `Ready` 로 되돌렸다는 뜻. Event 와 `DrainSucceeded` condition 의 메시지에 노드에 남은 파드가 세 개까지 이유와 함께 나옴. 컨트롤러가 없는 파드와 `onp.zzzinho.github.io/do-not-disrupt` 파드가 먼저 나오고, evict 가 허용되지 않은 파드(PodDisruptionBudget 을 확인), 아직 종료 중인 파드가 뒤를 이음. 앞의 둘은 파드를 지우거나 `drain.force` 로 내릴 것. 파드가 남아 있는 동안 자동 scale-down 은 이 노드를 다시 고르지 않음.
 
 - **업그레이드 뒤 새 CRD 필드가 보이지 않음**: [업그레이드](#업그레이드) 참고. `kubectl explain` 결과가 낡았다면 `~/.kube/cache` 를 지우고 다시 확인.
 
@@ -479,8 +480,8 @@ ONP 가 하지 않는 것:
 
 아직 0.x 버전이고 API 는 `v1alpha1`. 버전 사이에 CRD, Helm 값, 동작이 호환되지 않게 바뀔 수 있음.
 
-- **실제 하드웨어에서 확인함**: 0.9.0 까지의 버전. WoL 노드 한 대가 있는 microk8s 클러스터에서 wake, 파드 스케줄, drain, 전원 차단을 확인함.
-- **테스트로만 확인함**: 0.9.0 의 `Failed` 복구와 0.10.0 에서 새로 들어간 동작. 예를 들어 파드가 붙으면 멈추는 자동 scale-down, 컨트롤러가 없는 파드의 보호, 헛된 깨우기의 간격 늘리기.
+- **실제 하드웨어에서 확인함**: 0.10.0 까지의 버전. WoL 노드 한 대가 있는 microk8s 클러스터에서 wake, 파드 스케줄, drain, 전원 차단, 파드가 붙으면 멈추는 자동 scale-down, 0.9.0 에서 옮기는 절차를 확인함.
+- **테스트로만 확인함**: `Failed` 복구, 컨트롤러가 없는 파드의 보호, 헛된 깨우기의 간격 늘리기, 0.11.0 의 Kubernetes 라이브러리 업데이트.
 - **아직 확인하지 않음**: 여러 노드를 함께 켜고 끄는 풀, arm64 노드, microk8s 가 아닌 배포판.
 
 버전별 변경과 검증 기록, 이후 계획은 [`ROADMAP.md`](ROADMAP.md) 참고.
