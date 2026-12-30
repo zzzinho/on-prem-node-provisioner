@@ -954,6 +954,8 @@ func TestReconcileDrainingWaitsForTerminatingPod(t *testing.T) {
 
 	f := newFixture(t, m, readyNode("node-a"), deleting)
 
+	f.reconcile(t)                  // cordons
+	f.clock.Step(drainPollInterval) // past the cordon settle
 	f.reconcile(t)
 
 	if len(f.evicted) != 0 {
@@ -972,7 +974,6 @@ func TestReconcileDrainingWaitsForTerminatingPod(t *testing.T) {
 	if err := f.cl.Update(context.Background(), &pod); err != nil {
 		t.Fatalf("release pod: %v", err)
 	}
-	f.clock.Step(drainPollInterval) // past the cordon settle
 	f.reconcile(t)
 
 	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateShuttingDown {
@@ -1649,6 +1650,8 @@ func TestReconcileDrainingStallsOnDoNotDisruptDaemonSetPod(t *testing.T) {
 	ds.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: "backup"}}
 	f := newFixture(t, m, onpCordonedReadyNode("node-a"), ds)
 
+	f.reconcile(t)                  // waits for the cordon to settle
+	f.clock.Step(drainPollInterval) // past the cordon settle
 	f.reconcile(t)
 
 	if len(f.evicted) != 0 {

@@ -531,10 +531,8 @@ func TestScaleDownStampsCooldownOnTrigger(t *testing.T) {
 func TestScaleDownSkipsDoNotDisruptNode(t *testing.T) {
 	after := 5 * time.Minute
 	m := sdMachine("node-a", v1alpha1.MachineStateReady, nil)
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-		Name:        "node-a",
-		Annotations: map[string]string{v1alpha1.AnnotationDoNotDisrupt: v1alpha1.AnnotationDoNotDisruptValue},
-	}}
+	node := readyNode("node-a")
+	node.Annotations = map[string]string{v1alpha1.AnnotationDoNotDisrupt: v1alpha1.AnnotationDoNotDisruptValue}
 	pool := whenEmptyPool("edge", &after)
 	clk := clocktesting.NewFakePassiveClock(scaleDownBase)
 	r, cl := newScaleDownReconciler(t, record.NewFakeRecorder(8), clk, m, node, pool)
@@ -553,10 +551,8 @@ func TestScaleDownSkipsAlwaysOnNode(t *testing.T) {
 	after := 5 * time.Minute
 	empty := scaleDownBase
 	m := sdMachine("node-a", v1alpha1.MachineStateReady, &empty)
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-		Name:   "node-a",
-		Labels: map[string]string{v1alpha1.LabelAlwaysOn: v1alpha1.LabelAlwaysOnValue},
-	}}
+	node := readyNode("node-a")
+	node.Labels = map[string]string{v1alpha1.LabelAlwaysOn: v1alpha1.LabelAlwaysOnValue}
 	pool := whenEmptyPool("edge", &after)
 	clk := clocktesting.NewFakePassiveClock(scaleDownBase.Add(after))
 	r, cl := newScaleDownReconciler(t, record.NewFakeRecorder(8), clk, m, node, pool)
