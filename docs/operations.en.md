@@ -6,6 +6,20 @@ To install ONP for the first time, start with the [README](../README.en.md).
 
 ## Behavior in detail
 
+```mermaid
+flowchart LR
+  pod["Pending Pod"] --> ctrl
+  subgraph on["Always-on node"]
+    ctrl["onp-controller"] -->|"wake request"| wol["onp-wol-agent"]
+  end
+  subgraph node["Managed node"]
+    sd["onp-shutdown-agent"]
+  end
+  wol -->|"magic packet"| node
+  ctrl -->|"Machine.status"| sd
+  sd -->|"systemctl poweroff"| node
+```
+
 ### Machine states
 
 ```mermaid

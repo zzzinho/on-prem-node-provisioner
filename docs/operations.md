@@ -6,6 +6,20 @@
 
 ## 동작 상세
 
+```mermaid
+flowchart LR
+  pod["Pending 파드"] --> ctrl
+  subgraph on["항상 켜진 노드"]
+    ctrl["onp-controller"] -->|"켜기 요청"| wol["onp-wol-agent"]
+  end
+  subgraph node["관리 대상 노드"]
+    sd["onp-shutdown-agent"]
+  end
+  wol -->|"매직 패킷"| node
+  ctrl -->|"Machine.status"| sd
+  sd -->|"systemctl poweroff"| node
+```
+
 ### Machine 상태
 
 ```mermaid
