@@ -230,7 +230,7 @@ kubectl delete namespace onp-system   # 다른 것을 함께 두지 않았을 �
 | `onp_drain_failure_total{reason}` | counter | 실패한 drain·power-off 수 (`reason`: `drain_timeout`, `shutdown_timeout`) |
 | `onp_pending_unschedulable` | gauge | 노드를 기다리는 unschedulable 파드 수 |
 
-진행 과정은 Event 로 확인 가능.
+진행 과정은 Event 로 확인 가능. 컨트롤러가 내는 Machine 의 Event 는 컨트롤러 로그에도 남음. Event 가 만료된 뒤에는 `kubectl -n onp-system logs deploy/onp-controller | grep machine-events` 로 확인.
 
 ```bash
 kubectl describe machine worker-1
