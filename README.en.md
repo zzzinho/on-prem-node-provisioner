@@ -7,7 +7,7 @@
 [![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)](go.mod)
 [![API](https://img.shields.io/badge/API-onp.zzzinho.github.io%2Fv1alpha1-orange.svg)](api/v1alpha1)
 
-A Kubernetes controller that saves electricity by powering off physical servers you are not using, and powers them on again when you need them.
+A Kubernetes controller that saves electricity by powering off physical servers you are not using, and automatically powers them on again when you need them.
 
 - **Power on**: picks a node that can run the Pod that could not be scheduled, and wakes it with Wake-on-LAN.
 - **Power off**: powers off only nodes without Pods, and stops if a Pod arrives in the meantime.
@@ -80,11 +80,16 @@ spec:
 
 **4. Power the node off and on**
 
-The first command evicts the Pods on worker-1 and powers it off. The `emptyDir` data of those Pods is lost. Wait for `Off` before you power it on again.
+This command evicts the Pods on worker-1 and powers it off. The `emptyDir` data of those Pods is lost.
 
 ```bash
 kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true
 kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
+```
+
+After it shows `Off`, power it on again.
+
+```bash
 kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true
 kubectl get machines -w          # Off → Booting → Ready
 ```

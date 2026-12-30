@@ -80,11 +80,16 @@ spec:
 
 **4. 끄고 켜 보기**
 
-첫 명령은 worker-1 의 파드를 내보내고 전원을 끔. 파드의 `emptyDir` 데이터는 사라짐. `Off` 가 된 뒤에 다시 켤 것.
+아래 명령은 worker-1 의 파드를 내보내고 전원을 끔. 파드의 `emptyDir` 데이터는 사라짐.
 
 ```bash
 kubectl annotate machine worker-1 onp.zzzinho.github.io/drain-now=true
 kubectl get machines -w          # Ready → Draining → ShuttingDown → Off
+```
+
+`Off` 가 된 뒤에 다시 켜기.
+
+```bash
 kubectl annotate machine worker-1 onp.zzzinho.github.io/wake-now=true
 kubectl get machines -w          # Off → Booting → Ready
 ```
