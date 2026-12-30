@@ -142,6 +142,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	recorder := controller.LogMachineEvents(mgr.GetEventRecorderFor("onp-controller"), mgr.GetLogger().WithName("machine-events"))
+
 	if err := (&controller.MachineReconciler{
 		Client:              mgr.GetClient(),
 		Scheme:              mgr.GetScheme(),
@@ -150,7 +152,7 @@ func main() {
 		PowerOnRetryTimeout: time.Duration(powerOnRetryTimeout),
 		ShutdownTimeout:     shutdownTimeout,
 		NodeLossGracePeriod: nodeLossGracePeriod,
-		Recorder:            mgr.GetEventRecorderFor("onp-controller"),
+		Recorder:            recorder,
 		Clock:               clock.RealClock{},
 		APIReader:           mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
@@ -161,7 +163,7 @@ func main() {
 	if err := (&controller.NodePoolReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("onp-controller"),
+		Recorder:  recorder,
 		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "unable to set up nodepool reconciler")
@@ -171,7 +173,7 @@ func main() {
 	if err := (&controller.ScaleUpReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
-		Recorder:    mgr.GetEventRecorderFor("onp-controller"),
+		Recorder:    recorder,
 		Clock:       clock.RealClock{},
 		APIReader:   mgr.GetAPIReader(),
 		BootTimeout: bootTimeout,
@@ -183,7 +185,7 @@ func main() {
 	if err := (&controller.ScaleDownReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("onp-controller"),
+		Recorder:  recorder,
 		Clock:     clock.RealClock{},
 		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {

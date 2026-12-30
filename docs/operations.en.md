@@ -230,7 +230,7 @@ The controller exposes Prometheus metrics at `:8080/metrics`.
 | `onp_drain_failure_total{reason}` | counter | Number of failed drains and power-offs (`reason`: `drain_timeout`, `shutdown_timeout`) |
 | `onp_pending_unschedulable` | gauge | Number of unschedulable Pods waiting for a node |
 
-You can follow the progress through Events.
+You can follow the progress through Events. The controller also logs the Events of Machines. After an Event expires, use `kubectl -n onp-system logs deploy/onp-controller | grep machine-events`.
 
 ```bash
 kubectl describe machine worker-1
