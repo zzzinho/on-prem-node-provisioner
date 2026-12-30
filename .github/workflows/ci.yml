@@ -55,7 +55,7 @@ jobs:
             exit 1
           fi
 
-      - name: README event reasons match the code
+      - name: Documented event reasons match the code
         run: ./scripts/check-event-reasons.sh
 
   helm:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 두 README(한국어, 영어)의 주요 Event reason 목록을 코드가 실제로 내는 Event reason 과 대조한다.
+# 운영 안내(docs/operations, 한국어와 영어)의 주요 Event reason 목록을 코드가 실제로 내는 Event reason 과 대조한다.
 # 코드에 있는데 목록에 없거나(빠짐), 목록에 있는데 코드에 없으면(낡음) 1 로 끝난다.
 # 목록에 일부러 싣지 않는 reason 은 아래 OMITTED 에 이유와 함께 둔다.
 set -euo pipefail
@@ -31,6 +31,6 @@ check() {
   [ -z "$missing$stale" ] || failed=1
 }
 
-check README.md '주요 Event reason:'
-check README.en.md 'Main Event reasons:'
+check docs/operations.md '주요 Event reason:'
+check docs/operations.en.md 'Main Event reasons:'
 exit "$failed"

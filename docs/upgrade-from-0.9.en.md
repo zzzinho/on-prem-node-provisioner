@@ -2,7 +2,7 @@
 
 [한국어](upgrade-from-0.9.md)
 
-0.10.0 renames the API group, so `helm upgrade` cannot take you there. Follow the order in this document. For upgrades after 0.10.0, see [Upgrading in the README](../README.en.md#upgrading).
+0.10.0 renames the API group, so `helm upgrade` cannot take you there. Follow the order in this document. For upgrades after 0.10.0, see [Upgrading](operations.en.md#upgrading).
 
 ## The API group name
 
@@ -69,7 +69,7 @@ If the kubelet's `--node-labels` sets `onp.io/managed` or `onp.io/always-on`, ad
 
 **4. Remove the old ONP and install the new version.** First remove `image` from `onp-values.yaml`. The chart then pulls the public images `ghcr.io/zzzinho/<component>:0.10.0`. If you keep the old `image.tag`, the chart pulls the old images.
 
-If you use [images that you build yourself](../README.en.md#build-the-images-yourself-optional), keep `image`. Push the new images first, and change `image.tag` to their tag. Use a tag that the old images do not have. If you reuse a tag, a node that already has the image runs the old binary, which cannot read the new objects.
+If you use [images that you build yourself](operations.en.md#build-the-images-yourself), keep `image`. Push the new images first, and change `image.tag` to their tag. Use a tag that the old images do not have. If you reuse a tag, a node that already has the image runs the old binary, which cannot read the new objects.
 
 ```bash
 helm uninstall onp -n onp-system --wait
