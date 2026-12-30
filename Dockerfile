@@ -25,7 +25,9 @@ RUN test -n "${BIN}" || (echo "BIN build-arg is required (e.g. --build-arg BIN=o
 # default replaces the buildx value and puts an amd64 binary in the arm64 image.
 ARG TARGETOS
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+# The three images share the build cache, so the common packages compile once.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${BIN}
 
 # ── Privileged runtime stage (onp-shutdown-agent) ────────────────────────────

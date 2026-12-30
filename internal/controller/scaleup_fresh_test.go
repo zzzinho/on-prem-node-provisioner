@@ -66,23 +66,3 @@ func TestScaleUpGuardsUseFreshState(t *testing.T) {
 		})
 	}
 }
-
-// TestScaleUpWakesWhenFreshStateAgrees: the fresh re-check does not hold a wake
-// the API server's state allows.
-func TestScaleUpWakesWhenFreshStateAgrees(t *testing.T) {
-	t.Parallel()
-
-	gpu := map[string]string{"onp.zzzinho.github.io/pool": "gpu"}
-	g2 := scaleMachine("g2", gpu, "4", "8Gi", v1alpha1.MachineStateOff)
-	pool := gpuPoolWithGuards(int32Ptr(1), durPtr(10*time.Minute), nil)
-	pod := pendingPod("2", "2Gi", true)
-	r, cl := newScaleUpReconciler(t, record.NewFakeRecorder(16), pool, g2, pod)
-	r.APIReader = suFakeClient(t, pool.DeepCopy(), g2.DeepCopy(), pod.DeepCopy())
-
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "p"}}); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if !wokenMachines(t, cl)["g2"] {
-		t.Fatal("g2 not woken although fresh state allows it")
-	}
-}

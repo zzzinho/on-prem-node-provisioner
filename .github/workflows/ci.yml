@@ -20,6 +20,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/crdvalidation/go.sum
 
       - name: gofmt
         run: |
@@ -78,14 +81,38 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # The Go job saves the cache. Saved here first, it would hold no test builds.
+          cache: false
 
       - name: govulncheck
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
           cd test/crdvalidation && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -test ./...
 
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # The commit of a pull_request run merges the PR into its base (HEAD^1).
+      - name: Check whether the PR changes more than docs
+        id: diff
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- . ':!*.md' ':!docs'; then
+            echo "image=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          fi
+
   images:
     name: Images
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

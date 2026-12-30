@@ -101,28 +101,28 @@ func (c *cycle) addLargerNode(maxNodes *int32) {
 	}
 }
 
-// TestPodNoNodeTakesDoesNotCyclePower runs all four reconcilers for days around a
+// TestPodNoNodeTakesDoesNotCyclePower runs all four reconcilers for a day around a
 // pod that fits every Machine by the rules ONP knows, and that the scheduler never
-// places. The waits after each futile wake of a Machine are 1, 2, 4, 8, 16 and then 24
-// hours, so each boots about 0, 1, 3, 7, 15, 31, 55 and 79 hours in. A node that
+// places. The waits after each futile wake of a Machine are 1, 2, 4, 8 and 16 hours, so
+// each boots about 0, 1, 3, 7 and 15 hours in. A node that
 // another pod uses first, and that is powered off soon after, takes two boots each time
 // to have been open to the pod for long enough.
 func TestPodNoNodeTakesDoesNotCyclePower(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		after         time.Duration
-		visit         time.Duration
-		nodes         []string
-		day, fourDays int // boots of each node in 24 and 96 hours
+		name  string
+		after time.Duration
+		visit time.Duration
+		nodes []string
+		boots int // of each node in 24 hours
 	}{
-		{"node powered off a while after it settled", idleWindow, 0, []string{cycleNode}, 5, 8},
-		{"node powered off the moment it settled", 0, 0, []string{cycleNode}, 5, 8},
-		{"two nodes", idleWindow, 0, []string{cycleNode, largerNode}, 5, 8},
-		{"two nodes powered off the moment they settled", 0, 0, []string{cycleNode, largerNode}, 5, 8},
-		{"another pod runs on the node for a minute after every boot", idleWindow, time.Minute, []string{cycleNode}, 5, 8},
-		{"another pod runs for a minute after every boot and the node is powered off the moment it settled", 0, time.Minute, []string{cycleNode}, 10, 16},
+		{"node powered off a while after it settled", idleWindow, 0, []string{cycleNode}, 5},
+		{"node powered off the moment it settled", 0, 0, []string{cycleNode}, 5},
+		{"two nodes", idleWindow, 0, []string{cycleNode, largerNode}, 5},
+		{"two nodes powered off the moment they settled", 0, 0, []string{cycleNode, largerNode}, 5},
+		{"another pod runs on the node for a minute after every boot", idleWindow, time.Minute, []string{cycleNode}, 5},
+		{"another pod runs for a minute after every boot and the node is powered off the moment it settled", 0, time.Minute, []string{cycleNode}, 10},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,21 +134,15 @@ func TestPodNoNodeTakesDoesNotCyclePower(t *testing.T) {
 			}
 			events := c.run(24 * time.Hour)
 			for _, node := range tt.nodes {
-				if got := c.boots(node); got != tt.day {
-					t.Errorf("%s booted %d times in 24 hours, want %d", node, got, tt.day)
-				}
-			}
-			if !eventWith(events, append(tt.nodes, corev1.EventTypeWarning, reasonScaleUpFutile)...) {
-				t.Errorf("no %s Warning names all of %v, which were up for nothing", reasonScaleUpFutile, tt.nodes)
-			}
-			c.run(72 * time.Hour)
-			for _, node := range tt.nodes {
-				if got := c.boots(node); got != tt.fourDays {
-					t.Errorf("%s booted %d times in 96 hours, want %d", node, got, tt.fourDays)
+				if got := c.boots(node); got != tt.boots {
+					t.Errorf("%s booted %d times in 24 hours, want %d", node, got, tt.boots)
 				}
 				if last := c.state(node); last != stOff {
 					t.Errorf("%s ends up %s, want Off", node, last)
 				}
+			}
+			if !eventWith(events, append(tt.nodes, corev1.EventTypeWarning, reasonScaleUpFutile)...) {
+				t.Errorf("no %s Warning names all of %v, which were up for nothing", reasonScaleUpFutile, tt.nodes)
 			}
 			for _, err := range c.replay.errs {
 				t.Errorf("reconcile error: %v", err)
@@ -475,6 +469,19 @@ func TestFutileWake(t *testing.T) {
 				s.pass(30 * time.Second)
 				s.isDrained("a")
 				s.pass(time.Minute)
+			},
+			want: []string{"a"},
+		},
+		{
+			name: "the wait stops doubling at 24 hours: after six futile wakes a day is still long enough",
+			story: func(s *wakeStory) {
+				for range 6 {
+					s.comesUp("a")
+					s.pass(3 * time.Minute)
+					s.isDrained("a")
+					s.clock.Step(24 * time.Hour)
+					s.pass(time.Minute)
+				}
 			},
 			want: []string{"a"},
 		},

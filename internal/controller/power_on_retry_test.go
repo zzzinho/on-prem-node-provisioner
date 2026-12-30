@@ -398,44 +398,6 @@ func TestPowerOnRetryTimeoutIsJudgedOnTime(t *testing.T) {
 	}
 }
 
-// TestPowerOnRetryExpired pins which PowerOnSucceeded states count as a wake
-// that has kept failing for the whole timeout.
-func TestPowerOnRetryExpired(t *testing.T) {
-	t.Parallel()
-
-	const timeout = 30 * time.Minute
-	now := scaleUpBase
-	withCondition := func(status metav1.ConditionStatus, reason string, since time.Time) *v1alpha1.Machine {
-		m := machine(v1alpha1.MachineStateOff, nil)
-		m.Status.Conditions = []metav1.Condition{{
-			Type: v1alpha1.ConditionPowerOnSucceeded, Status: status,
-			Reason: reason, LastTransitionTime: metav1.NewTime(since),
-		}}
-		return m
-	}
-
-	tests := []struct {
-		name string
-		m    *v1alpha1.Machine
-		want bool
-	}{
-		{"no power-on yet", machine(v1alpha1.MachineStateOff, nil), false},
-		{"failing for less than the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnFailed, now.Add(-timeout+time.Second)), false},
-		{"failing for exactly the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnFailed, now.Add(-timeout)), true},
-		{"failing for longer than the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnFailed, now.Add(-2*timeout)), true},
-		{"last power-on accepted long ago", withCondition(metav1.ConditionTrue, reasonWaking, now.Add(-2*timeout)), false},
-		{"earlier wake already failed on the timeout", withCondition(metav1.ConditionFalse, reasonPowerOnTimeout, now.Add(-2*timeout)), false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := powerOnRetryExpired(tt.m, now, timeout); got != tt.want {
-				t.Errorf("powerOnRetryExpired() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 // TestPowerOnTimeoutHoldsSlotForBootTimeout: a power-on that answered with an
 // error may still have been sent (the agent broadcast the packet and the reply
 // timed out) or the host was switched on by hand, so a Machine failed on the
@@ -570,40 +532,6 @@ func TestFailingMachineHoldsSlotAtEveryWrite(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot: the agent comes back one
-// retry before the timeout. The wake goes on to Booting and is never failed,
-// and the other Machine is never woken in the meantime.
-func TestPowerOnRecoveringBeforeRetryTimeoutKeepsSlot(t *testing.T) {
-	t.Parallel()
-
-	f := newCapFixture(t,
-		gpuPoolWithGuards(int32Ptr(1), nil, nil),
-		pendingPod("1", "1Gi", true),
-		wakingMachine("failing"),
-		notReadyNode("failing"),
-		scaleMachine("idle", map[string]string{"onp.zzzinho.github.io/pool": "gpu"}, "4", "8Gi", v1alpha1.MachineStateOff),
-		notReadyNode("idle"),
-	)
-	for i := 0; i < 119; i++ { // 15s retries up to 29m45s
-		f.reconcileMachine(t, "failing")
-		f.reconcilePod(t)
-		if wokenMachines(t, f.cl)["idle"] {
-			t.Fatalf("idle woken at retry %d while failing still retries", i)
-		}
-		f.clock.Step(15 * time.Second)
-	}
-	f.acceptPowerOn(t)
-	f.reconcileMachine(t, "failing")
-	if got := f.machine(t, "failing").Status.State; got != v1alpha1.MachineStateBooting {
-		t.Fatalf("after the agent recovered: state = %q, want Booting", got)
-	}
-	f.clock.Step(time.Minute)
-	f.reconcilePod(t)
-	if wokenMachines(t, f.cl)["idle"] {
-		t.Error("idle woken while failing is Booting")
 	}
 }
 

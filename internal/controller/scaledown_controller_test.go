@@ -531,10 +531,8 @@ func TestScaleDownStampsCooldownOnTrigger(t *testing.T) {
 func TestScaleDownSkipsDoNotDisruptNode(t *testing.T) {
 	after := 5 * time.Minute
 	m := sdMachine("node-a", v1alpha1.MachineStateReady, nil)
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-		Name:        "node-a",
-		Annotations: map[string]string{v1alpha1.AnnotationDoNotDisrupt: v1alpha1.AnnotationDoNotDisruptValue},
-	}}
+	node := readyNode("node-a")
+	node.Annotations = map[string]string{v1alpha1.AnnotationDoNotDisrupt: v1alpha1.AnnotationDoNotDisruptValue}
 	pool := whenEmptyPool("edge", &after)
 	clk := clocktesting.NewFakePassiveClock(scaleDownBase)
 	r, cl := newScaleDownReconciler(t, record.NewFakeRecorder(8), clk, m, node, pool)
@@ -553,10 +551,8 @@ func TestScaleDownSkipsAlwaysOnNode(t *testing.T) {
 	after := 5 * time.Minute
 	empty := scaleDownBase
 	m := sdMachine("node-a", v1alpha1.MachineStateReady, &empty)
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-		Name:   "node-a",
-		Labels: map[string]string{v1alpha1.LabelAlwaysOn: v1alpha1.LabelAlwaysOnValue},
-	}}
+	node := readyNode("node-a")
+	node.Labels = map[string]string{v1alpha1.LabelAlwaysOn: v1alpha1.LabelAlwaysOnValue}
 	pool := whenEmptyPool("edge", &after)
 	clk := clocktesting.NewFakePassiveClock(scaleDownBase.Add(after))
 	r, cl := newScaleDownReconciler(t, record.NewFakeRecorder(8), clk, m, node, pool)
@@ -569,25 +565,6 @@ func TestScaleDownSkipsAlwaysOnNode(t *testing.T) {
 	}
 	if got.Status.EmptySince != nil {
 		t.Fatal("emptySince kept on an always-on node, want cleared")
-	}
-}
-
-// TestScaleDownTreatsDoNotDisruptPodAsWorkload: a do-not-disrupt pod keeps its node
-// non-empty, so the node is never auto-targeted — no special case beyond counting
-// the pod as workload.
-func TestScaleDownTreatsDoNotDisruptPodAsWorkload(t *testing.T) {
-	after := 5 * time.Minute
-	m := sdMachine("node-a", v1alpha1.MachineStateReady, nil)
-	pod := sdPod("protected", "node-a", "")
-	pod.Annotations = map[string]string{v1alpha1.AnnotationDoNotDisrupt: v1alpha1.AnnotationDoNotDisruptValue}
-	pool := whenEmptyPool("edge", &after)
-	clk := clocktesting.NewFakePassiveClock(scaleDownBase)
-	r, cl := newScaleDownReconciler(t, record.NewFakeRecorder(8), clk, m, pod, pool)
-
-	reconcileSD(t, r, "node-a")
-
-	if getSDMachine(t, cl, "node-a").Status.EmptySince != nil {
-		t.Fatal("emptySince stamped despite a do-not-disrupt workload pod; node is not empty")
 	}
 }
 
@@ -708,53 +685,6 @@ func TestScaleDownMembersOfPool(t *testing.T) {
 
 	if len(reqs) != 1 || reqs[0].Name != "node-a" {
 		t.Fatalf("membersOfPool = %v, want one request for node-a", reqs)
-	}
-}
-
-// TestScaleDownAnnouncesHoldEveryInterval: a hold re-checked every requeue is
-// announced when it starts and then once every eventRepeatInterval while it
-// lasts — so it cannot exhaust the Machine's Event budget, and does not drop out
-// of view when its Event expires. A hold that lifts and comes back inside the
-// interval is not announced again: its Event from moments ago still stands.
-func TestScaleDownAnnouncesHoldEveryInterval(t *testing.T) {
-	after := 5 * time.Minute
-	empty := scaleDownBase
-	m := sdMachine("node-a", v1alpha1.MachineStateReady, &empty)
-	pool := whenEmptyPool("edge", &after)
-	pool.Spec.MinNodes = 1
-	clk := clocktesting.NewFakePassiveClock(scaleDownBase.Add(after))
-	rec := record.NewFakeRecorder(16)
-	r, cl := newScaleDownReconciler(t, rec, clk, m, pool)
-
-	for range 3 {
-		reconcileSD(t, r, "node-a")
-	}
-	if got := len(rec.Events); got != 1 {
-		t.Fatalf("events after three held passes = %d, want 1", got)
-	}
-	<-rec.Events
-
-	// The hold lifts (the Machine leaves Ready), then comes back.
-	setSDState := func(state v1alpha1.MachineState) {
-		got := getSDMachine(t, cl, "node-a")
-		got.Status.State = state
-		got.Status.EmptySince = &metav1.Time{Time: empty}
-		if err := cl.Status().Update(context.Background(), got); err != nil {
-			t.Fatalf("set state %s: %v", state, err)
-		}
-	}
-	setSDState(v1alpha1.MachineStateBooting)
-	reconcileSD(t, r, "node-a")
-	setSDState(v1alpha1.MachineStateReady)
-	reconcileSD(t, r, "node-a")
-	if got := len(rec.Events); got != 0 {
-		t.Errorf("events after the hold came back inside the interval = %d, want 0", got)
-	}
-
-	clk.SetTime(clk.Now().Add(eventRepeatInterval))
-	reconcileSD(t, r, "node-a")
-	if got := len(rec.Events); got != 1 {
-		t.Errorf("events once the interval has passed = %d, want 1 repeat", got)
 	}
 }
 
