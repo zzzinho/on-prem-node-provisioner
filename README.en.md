@@ -111,7 +111,7 @@ For configuration, upgrades, removal, metrics, and troubleshooting, see [Operati
 
 ## Project status
 
-ONP is still at 0.x, so versions may contain incompatible changes. On real hardware, 0.10.0 was tested on a microk8s cluster with one WoL node. Pools that power several nodes on and off together, arm64 nodes, and other distributions are not tested yet.
+ONP is still at 0.x, so versions may contain incompatible changes. On real hardware, 0.11.0 was tested on a microk8s cluster with one WoL node. Pools that power several nodes on and off together, arm64 nodes, and other distributions are not tested yet.
 
 ## Documentation
 
