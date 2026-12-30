@@ -91,6 +91,7 @@ A maintainer follows these steps.
 1. Open a PR that raises the version, and merge it into `main`. Change the following places.
    - `version` and `appVersion` in `charts/onp/Chart.yaml`. The two values must be the same.
    - `--version` in the install command of `README.md` and `README.en.md`, and the tested scope in "Project status"
+   - Add release notes in `docs/releases/<version>.md`. State briefly, in English and Korean, what changed and what to do before an upgrade. They appear above the PR list in the GitHub Release.
 2. Create the tag `v<version>` on the merged commit and push it.
 
    ```bash
