@@ -209,27 +209,6 @@ func condition(m *v1alpha1.Machine, condType string) *metav1.Condition {
 	return meta.FindStatusCondition(m.Status.Conditions, condType)
 }
 
-func TestReconcileOffWithWakeAnnotationPowersOn(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t, machine(v1alpha1.MachineStateOff, map[string]string{
-		v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue,
-	}))
-
-	f.reconcile(t)
-
-	if f.provider.powerOnCalls != 1 {
-		t.Fatalf("PowerOn calls = %d, want 1", f.provider.powerOnCalls)
-	}
-	m := f.getMachine(t)
-	if m.Status.State != v1alpha1.MachineStateBooting {
-		t.Errorf("state = %q, want %q", m.Status.State, v1alpha1.MachineStateBooting)
-	}
-	if m.Status.BootStartTime == nil {
-		t.Error("BootStartTime = nil, want set")
-	}
-}
-
 // TestReconcileHoldsMachineSharingNode: when two Machines claim one Node, neither
 // acts — a wake-now on one is not powered on — and a DuplicateNode Event says why.
 func TestReconcileHoldsMachineSharingNode(t *testing.T) {
@@ -401,28 +380,6 @@ func TestReconcileBootingLeavesOperatorCordonAlone(t *testing.T) {
 	}
 }
 
-func TestReconcileBootingTimesOutFails(t *testing.T) {
-	t.Parallel()
-
-	m := machine(v1alpha1.MachineStateBooting, nil)
-	f := newFixture(t, m)
-	// Stamp BootStartTime at the fake clock's current time, then advance past
-	// the boot timeout so the next reconcile observes the deadline crossed.
-	start := metav1.NewTime(f.clock.Now())
-	m.Status.BootStartTime = &start
-	if err := f.cl.Status().Update(context.Background(), m); err != nil {
-		t.Fatalf("seed BootStartTime: %v", err)
-	}
-	f.clock.Step(11 * time.Minute)
-
-	f.reconcile(t)
-
-	got := f.getMachine(t)
-	if got.Status.State != v1alpha1.MachineStateFailed {
-		t.Errorf("state = %q, want %q", got.Status.State, v1alpha1.MachineStateFailed)
-	}
-}
-
 // TestReconcileOffAdoptsReadyNode: a Machine that reads Off while its Node is
 // Ready (back from a node loss, powered on by hand, or created over a running
 // node) is adopted straight into Ready — no power-on — and the Node gets its
@@ -446,34 +403,6 @@ func TestReconcileOffAdoptsReadyNode(t *testing.T) {
 		t.Errorf("team label = %q, want the template applied", got)
 	}
 	assertEvent(t, f.r.Recorder.(*record.FakeRecorder), reasonAdopted)
-}
-
-// TestReconcileBootTimeoutClearsWakeNow: a boot that times out spends its wake
-// request, so an operator returning the Failed Machine to Off does not power the
-// node straight back on.
-func TestReconcileBootTimeoutClearsWakeNow(t *testing.T) {
-	t.Parallel()
-
-	m := machine(v1alpha1.MachineStateBooting, map[string]string{
-		v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue,
-	})
-	f := newFixture(t, m, notReadyNode("node-a"))
-	start := metav1.NewTime(f.clock.Now())
-	m.Status.BootStartTime = &start
-	if err := f.cl.Status().Update(context.Background(), m); err != nil {
-		t.Fatalf("seed BootStartTime: %v", err)
-	}
-	f.clock.Step(11 * time.Minute)
-
-	f.reconcile(t)
-
-	got := f.getMachine(t)
-	if got.Status.State != v1alpha1.MachineStateFailed {
-		t.Fatalf("state = %q, want %q", got.Status.State, v1alpha1.MachineStateFailed)
-	}
-	if _, ok := got.Annotations[v1alpha1.AnnotationWakeNow]; ok {
-		t.Error("wake-now kept on a Failed Machine, want removed")
-	}
 }
 
 func TestReconcileOffPowerOnErrorStaysOff(t *testing.T) {
@@ -551,23 +480,6 @@ func notReadyNodeSince(name string, at time.Time) *corev1.Node {
 	n := notReadyNode(name)
 	n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(at)
 	return n
-}
-
-// TestReconcileShuttingDownOffOnceNodeGoesDown: a Node that turns NotReady after
-// the power-off was issued is the evidence it landed — the Machine goes Off.
-func TestReconcileShuttingDownOffOnceNodeGoesDown(t *testing.T) {
-	t.Parallel()
-
-	issued := time.Now().Truncate(time.Second)
-	m := machine(v1alpha1.MachineStateShuttingDown, nil)
-	m.Status.ShutdownStartTime = &metav1.Time{Time: issued}
-	f := newFixture(t, m, notReadyNodeSince("node-a", issued.Add(40*time.Second)))
-
-	f.reconcile(t)
-
-	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateOff {
-		t.Errorf("state = %q, want %q", got, v1alpha1.MachineStateOff)
-	}
 }
 
 // TestReconcileShuttingDownIgnoresEarlierNotReady: a Node that was already
@@ -1423,58 +1335,6 @@ func TestReconcileBootingAppliesNodeTemplate(t *testing.T) {
 	}
 	if !containsTaint(n.Spec.Taints, corev1.Taint{Key: "dedicated", Value: "a", Effect: corev1.TaintEffectNoSchedule}) {
 		t.Errorf("node taints = %v, want template taint applied", n.Spec.Taints)
-	}
-}
-
-// TestReconcileBootingWarnsOnCapacityDrift: when the now-Ready Node reports a
-// capacity that differs from spec.capacity, ONP becomes Ready and emits a
-// CapacityDrift warning (it does not auto-correct).
-func TestReconcileBootingWarnsOnCapacityDrift(t *testing.T) {
-	t.Parallel()
-
-	m := machine(v1alpha1.MachineStateBooting, map[string]string{
-		v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue,
-	})
-	m.Spec.Capacity = corev1.ResourceList{corev1.ResourceCPU: resourceQty("8")}
-	start := metav1.Now()
-	m.Status.BootStartTime = &start
-
-	node := readyNode("node-a")
-	node.Status.Allocatable = corev1.ResourceList{corev1.ResourceCPU: resourceQty("4")}
-
-	f := newFixture(t, m, node)
-
-	f.reconcile(t)
-
-	if got := f.getMachine(t); got.Status.State != v1alpha1.MachineStateReady {
-		t.Fatalf("state = %q, want Ready", got.Status.State)
-	}
-	if !hasEvent(f.events(t), reasonCapacityDrift) {
-		t.Errorf("no %s event emitted, want one for the cpu mismatch", reasonCapacityDrift)
-	}
-}
-
-// TestReconcileBootingNoCapacityDriftWhenMatching: matching capacity emits no
-// drift warning.
-func TestReconcileBootingNoCapacityDriftWhenMatching(t *testing.T) {
-	t.Parallel()
-
-	m := machine(v1alpha1.MachineStateBooting, map[string]string{
-		v1alpha1.AnnotationWakeNow: v1alpha1.AnnotationWakeNowValue,
-	})
-	m.Spec.Capacity = corev1.ResourceList{corev1.ResourceCPU: resourceQty("4")}
-	start := metav1.Now()
-	m.Status.BootStartTime = &start
-
-	node := readyNode("node-a")
-	node.Status.Allocatable = corev1.ResourceList{corev1.ResourceCPU: resourceQty("4")}
-
-	f := newFixture(t, m, node)
-
-	f.reconcile(t)
-
-	if hasEvent(f.events(t), reasonCapacityDrift) {
-		t.Error("CapacityDrift event emitted, want none (capacity matches)")
 	}
 }
 

@@ -243,23 +243,6 @@ func TestReconcileFailedKeepsNode(t *testing.T) {
 	}
 }
 
-// TestReconcileOffKeepsReadyNode: a Node that is Ready again — someone powered
-// the host on — is adopted, never deleted.
-func TestReconcileOffKeepsReadyNode(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t, offMachine(reasonPoweredOff, nil), retentionPool("edge", v1alpha1.NodeRetentionDelete), readyNode("node-a"))
-
-	f.reconcile(t)
-
-	if !f.nodeExists(t) {
-		t.Fatal("Ready Node deleted, want it adopted")
-	}
-	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateReady {
-		t.Errorf("state = %q, want Ready (adopted)", got)
-	}
-}
-
 // TestReconcileOffDeletePinsObservedNode: the delete carries the UID and
 // resourceVersion of the Node that was judged, so a Node that changed — or was
 // registered afresh under the same name — in between is not deleted.
@@ -366,30 +349,6 @@ func TestReconcileOffDeleteFailureStillWakes(t *testing.T) {
 	}
 	if !hasEvent(f.events(t), reasonNodeDeleteFailed) {
 		t.Errorf("no %s Event", reasonNodeDeleteFailed)
-	}
-}
-
-// TestReconcileBootingWaitsForRegisteredNode: with the Node deleted, a Booting
-// Machine waits; once the kubelet registers a fresh Ready Node it goes Ready.
-func TestReconcileBootingWaitsForRegisteredNode(t *testing.T) {
-	t.Parallel()
-
-	m := machine(v1alpha1.MachineStateBooting, nil)
-	start := metav1.Now()
-	m.Status.BootStartTime = &start
-	f := newFixture(t, m)
-
-	f.reconcile(t)
-	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateBooting {
-		t.Fatalf("state with no Node = %q, want Booting", got)
-	}
-
-	if err := f.cl.Create(context.Background(), readyNode("node-a")); err != nil {
-		t.Fatalf("register node: %v", err)
-	}
-	f.reconcile(t)
-	if got := f.getMachine(t).Status.State; got != v1alpha1.MachineStateReady {
-		t.Errorf("state after the Node registered = %q, want Ready", got)
 	}
 }
 

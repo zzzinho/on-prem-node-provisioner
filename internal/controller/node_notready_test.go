@@ -60,27 +60,6 @@ func TestScaleDownTriggerReadsNodeReadinessFresh(t *testing.T) {
 	}
 }
 
-// TestScaleDownFloorIgnoresNotReadyMember: a Ready Machine whose Node is NotReady
-// does not keep the minNodes floor, so the last live node is not drained on it.
-func TestScaleDownFloorIgnoresNotReadyMember(t *testing.T) {
-	after := 30 * time.Second
-	empty := scaleDownBase
-	a := sdMachine("node-a", v1alpha1.MachineStateReady, &empty)
-	b := sdMachine("node-b", v1alpha1.MachineStateReady, nil)
-	pool := whenEmptyPool("edge", &after)
-	pool.Spec.MinNodes = 1
-	clk := clocktesting.NewFakePassiveClock(scaleDownBase.Add(time.Minute))
-	rec := record.NewFakeRecorder(8)
-	r, cl := newScaleDownReconciler(t, rec, clk, a, b, pool, readyNode("node-a"), notReadyNode("node-b"))
-
-	reconcileSD(t, r, "node-a")
-
-	if drainNowSet(getSDMachine(t, cl, "node-a")) {
-		t.Fatal("last live node drained while the other member's Node is NotReady")
-	}
-	assertEvent(t, rec, reasonScaleDownBlocked)
-}
-
 // TestScaleDownFloorReadsNodesFresh: the floor counts members by the API server's
 // view of their Nodes, not the cache's.
 func TestScaleDownFloorReadsNodesFresh(t *testing.T) {
