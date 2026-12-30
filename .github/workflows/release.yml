@@ -118,6 +118,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Create the release unless it exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -127,7 +131,7 @@ jobs:
             echo "Release $GITHUB_REF_NAME already exists, skipping."
             exit 0
           fi
-          flags=(--verify-tag --generate-notes)
+          flags=(--verify-tag --generate-notes --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md")
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             flags+=(--prerelease)
           fi

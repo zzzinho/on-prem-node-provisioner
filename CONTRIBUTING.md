@@ -91,6 +91,7 @@ make manifests  # config/crd/bases, charts/onp/crds, config/rbac/role.yaml
 1. 새 버전으로 올리는 PR 을 만들어 `main` 에 머지. 고칠 곳은 다음과 같음.
    - `charts/onp/Chart.yaml` 의 `version` 과 `appVersion`. 두 값은 같아야 함.
    - `README.md` 와 `README.en.md` 의 설치 명령에 있는 `--version`, "프로젝트 상태" 의 확인 범위
+   - `docs/releases/<버전>.md` 에 릴리스 노트 추가. 바뀐 것과 업그레이드 전에 할 일을 영어와 한국어로 짧게 적음. GitHub Release 의 PR 목록 위에 붙음.
 2. 머지된 커밋에 `v<버전>` 태그를 만들어 push.
 
    ```bash
