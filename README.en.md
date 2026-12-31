@@ -107,6 +107,8 @@ After you see the node come back, uncomment `consolidateAfter` and run `kubectl 
 | Keep a node from being powered off automatically | `kubectl annotate node <name> onp.zzzinho.github.io/do-not-disrupt=true` |
 | See why a node does not power on or off | `kubectl describe machine <name>`, `kubectl describe pod <name>` |
 
+Cluster API also has a resource named `Machine`. On a cluster that runs both, use `machines.onp.zzzinho.github.io` instead of `machine`.
+
 For configuration, upgrades, removal, metrics, and troubleshooting, see [Operating ONP](docs/operations.en.md).
 
 ## Project status

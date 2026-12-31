@@ -107,6 +107,8 @@ kubectl get machines -w          # Off → Booting → Ready
 | 자동으로 끄지 않게 하기 | `kubectl annotate node <이름> onp.zzzinho.github.io/do-not-disrupt=true` |
 | 켜지거나 꺼지지 않는 이유 보기 | `kubectl describe machine <이름>`, `kubectl describe pod <이름>` |
 
+Cluster API 도 `Machine` 이라는 이름을 사용. 함께 쓰는 클러스터에서는 `machine` 대신 `machines.onp.zzzinho.github.io` 로 적을 것.
+
 설정, 업그레이드, 제거, 메트릭, 트러블슈팅은 [운영 안내](docs/operations.md) 참고.
 
 ## 프로젝트 상태

@@ -155,7 +155,7 @@ flowchart LR
 
 ### 3.2 API Sketch
 
-ONP는 두 개의 CRD를 도입: `NodePool` (정책)과 `Machine` (개별 물리 노드의 신원/전원 메타데이터). 아래는 **디자인 결정과 직접 얽힌 필드만** 추린 sketch. 전체 스키마(검증 룰, 기본값, optional/required 표시 등)는 별도 reference doc에서 다룸.
+ONP는 두 개의 CRD를 도입: `NodePool` (정책)과 `Machine` (개별 물리 노드의 신원/전원 메타데이터). 아래는 **디자인 결정과 직접 얽힌 필드만** 추린 sketch. 전체 스키마(검증 룰, 기본값, optional/required 표시 등)는 [`charts/onp/crds`](../charts/onp/crds) 의 CRD 에 있고, 설치한 클러스터에서는 `kubectl explain machine.spec` 으로도 확인 가능.
 
 API 그룹과 라벨·어노테이션 접두사는 `onp.zzzinho.github.io`. 공개한 뒤에는 바꾸기 어려운 이름이라, 남이 등록한 도메인과 겹치지 않게 프로젝트가 실제로 소유한 GitHub Pages 도메인을 사용.
 
@@ -237,7 +237,7 @@ status:
 
 `nodeRetention: Delete` 인 풀에서는 꺼진 노드의 Node 객체가 없음(0.8.0). 이때는 지우기 직전에 남긴 `Machine.status.lastNode` 스냅샷(라벨, 수명주기 taint 를 뺀 taint, allocatable, DaemonSet 요청량)이 Node 자리에 들어가 위 규칙을 그대로 따름 — 별도 경로를 두지 않아 template·Machine 라벨이 이기고 확장 자원에 상한이 없는 규칙이 같음. 실제 Node 가 있으면 항상 실제 Node 가 이김. 스냅샷은 fit 에만 쓰고 Node 에 되돌려 쓰지 않음: kubelet·NFD·gpu-operator 가 다시 쓰는 라벨을 ONP 가 쓰면 소유가 꼬이고, 운영자가 손으로 단 라벨은 재등록 뒤 돌아오지 않거나(다른 주체가 다른 값으로 덮어쓰기도 함) 하므로, 운영자 소유 라벨은 `Machine.spec.labels`·pool template 에 선언해 ONP 가 Ready 때 붙이게 함.
 
-**검증은 CRD 스키마로 하고 admission webhook 은 쓰지 않음.** 잘못 적은 값이 `kubectl apply` 를 통과하면 켜기 실패나 컨트롤러 오류로 한참 뒤에 드러남(예: `5 minutes` 는 `NodePool` 목록 전체의 디코딩을 깨뜨림). 그래서 형식이 틀린 duration·MAC·broadcast 주소, 음수 capacity, `minNodes` > `maxNodes`, 빈 `nodeName`, `wol` 블록 없는 `wol` provider 를 스키마(`Pattern`·`Minimum`·CEL `XValidation`)로 거부. webhook 은 인증서와 배포물(서버, `ValidatingWebhookConfiguration`, 그 서버가 죽으면 모든 적용이 막히는 장애 지점)이 늘어 이 규모에 맞지 않고, 스키마 규칙은 API 서버가 직접 평가해 추가 장애 지점이 없음. 대가는 두 객체를 함께 봐야 하는 검증을 못 한다는 것. 한 Machine 이 두 풀에 걸치는 `PoolConflict` 는 계속 컨트롤러가 Event 로 알림. 이미 저장된 객체가 새 규칙을 어길 때의 동작(Kubernetes 1.30 이상은 값이 그대로면 통과시키고, 1.29 이하는 갱신을 거부)은 [운영 안내의 업그레이드](operations.md#업그레이드)에 있음. v1.0 뒤에는 검증을 조이는 것이 호환성을 깨는 변경이라 그 전에 넣음.
+**검증은 CRD 스키마로 하고 admission webhook 은 쓰지 않음.** 잘못 적은 값이 `kubectl apply` 를 통과하면 켜기 실패나 컨트롤러 오류로 한참 뒤에 드러남(예: `5 minutes` 는 `NodePool` 목록 전체의 디코딩을 깨뜨림). 그래서 형식이 틀린 duration·MAC·broadcast 주소, 음수 capacity, `minNodes` > `maxNodes`, 빈 `nodeName`, `wol` 블록 없는 `wol` provider 를 스키마(`Pattern`·`Minimum`·CEL `XValidation`)로 거부. webhook 은 인증서와 배포물(서버, `ValidatingWebhookConfiguration`, 그 서버가 죽으면 모든 적용이 막히는 장애 지점)이 늘어 이 규모에 맞지 않고, 스키마 규칙은 API 서버가 직접 평가해 추가 장애 지점이 없음. 대가는 두 객체를 함께 봐야 하는 검증을 못 한다는 것. 한 Machine 이 두 풀에 걸치는 `PoolConflict` 는 계속 컨트롤러가 Event 로 알림. 이미 저장된 객체가 새 규칙을 어기면, Kubernetes 1.30 이상은 값이 그대로인 갱신을 통과시키고 1.29 이하는 거부. v1.0 뒤에는 검증을 조이는 것이 호환성을 깨는 변경이라 그 전에 넣음.
 
 **`Machine.name = Node.name`.** 두 이름을 분리하면 노드 교체(같은 자리의 다른 하드웨어)를 깔끔하게 표현할 수 있다는 장점이 있음. 하지만 Phase 1에서는 두 이름의 일대일 매핑으로 얻는 디버깅 단순함이 훨씬 큼 — `kubectl get machine node-a01` 과 `kubectl get node node-a01` 이 같은 노드를 가리킴. 노드 교체는 Machine 객체를 삭제·재생성하는 흐름으로 처리하고, 분리 가능성은 Phase 2 이상에서 다시 검토.
 

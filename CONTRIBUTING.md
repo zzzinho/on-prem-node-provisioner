@@ -6,6 +6,8 @@ ONP 에 대한 관심에 감사. 이 문서는 코드를 빌드·테스트하고
 
 ## 시작하기 전에
 
+- **버그는 [이슈](https://github.com/zzzinho/on-prem-node-provisioner/issues)로** 알릴 것. ONP 와 Kubernetes 버전, `kubectl describe machine <이름>` 의 출력, 컨트롤러 로그를 함께 적을 것. 공개하고 싶지 않은 호스트 이름과 주소는 가릴 것. 보안 취약점은 이슈 대신 [`SECURITY.md`](SECURITY.md) 의 방법으로 알릴 것.
+- **새 기능은 더 늘리지 않을 계획.** 1.0 은 지금 있는 기능으로 내고, 그 뒤에는 쓰면서 드러난 문제를 고침. 설계 문서의 "Future Work" 절과 ROADMAP 의 Phase 2·3 은 약속한 일정이 아님.
 - **동작을 바꾸는 변경은 먼저 이슈로** 의도를 공유할 것. 오타·문서 수정·테스트 추가는 바로 PR 을 올려도 됨.
 - **설계 원칙**은 [`docs/DESIGN.md`](docs/DESIGN.md) 에 있음. 목표와 Non-Goals, 상태 머신, 실패 모드, 트레이드오프가 그 내용. 특히 다음은 지킬 것.
   - 조용히 데이터를 잃는 기본값 금지. drain force 는 명시적 opt-in 이고, 결과가 모호하면 `Failed` 로 전이.
