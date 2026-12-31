@@ -41,7 +41,7 @@ kubectl label node worker-1 onp.zzzinho.github.io/managed=true
 ```bash
 kubectl create namespace onp-system
 kubectl label ns onp-system pod-security.kubernetes.io/enforce=privileged
-helm install onp oci://ghcr.io/zzzinho/charts/onp --version 0.11.0 -n onp-system
+helm install onp oci://ghcr.io/zzzinho/charts/onp --version 0.11.1 -n onp-system
 kubectl -n onp-system get pods -o wide   # 모두 Running 이고, worker-1 에 shutdown-agent 가 있어야 함
 ```
 
