@@ -6,8 +6,8 @@ description: |-
 type: application
 # The CRDs validate with CEL rules, on by default since 1.25.
 kubeVersion: ">=1.25.0-0"
-version: 0.11.0
-appVersion: "0.11.0"
+version: 0.11.1
+appVersion: "0.11.1"
 keywords:
   - wake-on-lan
   - power-management
