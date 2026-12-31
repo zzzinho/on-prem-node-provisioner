@@ -1,6 +1,6 @@
 # ONP — On-Prem Node Provisioner
 
-이 파일은 Claude Code 가 이 저장소에서 작업할 때 자동으로 로드되는 가이드입니다. 디자인 doc 전체(`docs/DESIGN.md`)를 읽기 전에 이 파일이 프로젝트의 핵심 의도와 제약을 빠르게 알려줍니다.
+이 파일은 AI 코딩 에이전트가 이 저장소에서 작업할 때 자동으로 로드되는 가이드입니다. 디자인 doc 전체(`docs/DESIGN.md`)를 읽기 전에 이 파일이 프로젝트의 핵심 의도와 제약을 빠르게 알려줍니다.
 
 ## 한 줄 정의
 
@@ -38,7 +38,7 @@
 
 | 컴포넌트 | 배포 | 권한 |
 |---|---|---|
-| `onp-controller` | Deployment, leader-elected (Lease) | RBAC 최소: Pod/Node read, eviction, NodePool/Machine RW |
+| `onp-controller` | Deployment, leader-elected (Lease) | RBAC 최소: Pod read·eviction, Node read·patch·delete, Machine read·patch, NodePool read, 두 CRD 의 status write |
 | `onp-wol-agent` | DaemonSet, `hostNetwork: true` | 항상 켜진 노드(컨트롤 플레인)에만 배치 |
 | `onp-shutdown-agent` | DaemonSet, `privileged: true` | 관리 대상 노드(=ONP 가 켜고 끄는 노드)에만 배치 |
 
@@ -87,7 +87,7 @@
 ### 관측성
 
 - `/metrics` 노출 (Prometheus 호환). 메트릭 이름은 `onp_` 접두사.
-- 핵심 메트릭: `onp_nodes_total{pool,state}`, `onp_scale_up_latency_seconds`, `onp_power_on_total{provider,result}`, `onp_drain_failure_total{reason}`.
+- 핵심 메트릭: `onp_machines{pool,state}`, `onp_scale_up_latency_seconds`, `onp_power_on_total{provider,result}`, `onp_drain_failure_total{reason}`.
 - Kubernetes Events 적극 발행 — 운영자가 `kubectl describe machine` 으로 흐름을 따라갈 수 있어야 함.
 - Status Conditions 표준 패턴 (`type`, `status`, `lastTransitionTime`, `reason`).
 
@@ -96,7 +96,7 @@
 - **언어**: Go
 - **표준 라이브러리 우선**, 의존성은 가볍게. controller-runtime / client-go 정도가 기본.
 - **Go 스타일**: Effective Go / Zen of Go 엄격 준수 — 표준 라이브러리 우선, 명확함 우선.
-- **CRD 그룹**: `onp.io/v1alpha1`
+- **CRD 그룹**: `onp.zzzinho.github.io/v1alpha1`
 - **다이어그램**: 마크다운에서는 mermaid 사용 (ASCII 아트 금지).
 
 ## 더 깊이 알고 싶으면
