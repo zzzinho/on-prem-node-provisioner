@@ -24,7 +24,7 @@ Images:
 
 2) Create a NodePool and a Machine for each node ONP powers on and off:
 
-     {{ .Chart.Home }}#readme
+     {{ .Chart.Home }}/blob/main/README.en.md
 
    WARNING: ONP also powers off nodes it did not wake. Once a node has a Machine
    in a pool with disruption.consolidateAfter set, ONP powers it off when it is
