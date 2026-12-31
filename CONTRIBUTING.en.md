@@ -7,7 +7,7 @@ Thank you for your interest in ONP. This document explains how to build and test
 ## Before you start
 
 - **Report bugs in [Issues](https://github.com/zzzinho/on-prem-node-provisioner/issues).** Include the ONP and Kubernetes versions, the output of `kubectl describe machine <name>`, and the controller logs. Remove any host names and addresses that you do not want to publish. For a security vulnerability, do not open an issue. Follow [`SECURITY.en.md`](SECURITY.en.md) instead. Issues and PRs in English are welcome.
-- **We do not plan to add more features.** Version 1.0 will ship with the current features, and after that we will fix the problems that come up in use. The "Future Work" section of the design document is not a commitment.
+- **We do not plan to add more features.** Version 1.0 will ship with the current features, and after that we will fix the problems that come up in use. The "Future Work" section of the design document and Phases 2 and 3 in the roadmap are not commitments.
 - **For a change in behavior, open an issue first** to discuss the intent. You can open a PR directly for typos, documentation fixes, and added tests.
 - **The design principles** are in [`docs/DESIGN.en.md`](docs/DESIGN.en.md). It covers the goals and non-goals, the state machine, failure modes, and trade-offs. Follow these principles in particular:
   - Do not create a default that silently loses data. Drain force is an explicit opt-in, and an ambiguous result moves to `Failed`.
