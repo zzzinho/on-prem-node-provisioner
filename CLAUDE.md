@@ -82,7 +82,7 @@
 
 - **SRP (단일 책임)**: 함수·타입은 바뀌는 이유가 하나여야 한다. reconciler 는 "상태를 보고 다음 전이를 고르는" 일만 하고, 노드 조작(cordon·template), eviction, fit 계산, 전원 명령처럼 다른 이유로 바뀌는 일은 각자의 함수·패키지에 둔다. 새 가드·규칙은 기존 함수에 분기를 덧붙이지 말고 이름 있는 판정 함수로 분리해 호출한다.
 - **OCP (개방·폐쇄)**: 새 동작은 기존 코드를 고치지 않고 추가로 확장한다 — power provider 는 구현체 등록, 정책은 enum 확장, fit 조건은 판정 함수 추가로 끝나야 한다(위 "인터페이스 안정성"의 일반형).
-- 두 원칙은 Go 스타일 규칙과 함께 적용한다: 실제 확장 지점이 없는 곳에 구현체 하나짜리 interface·factory 를 미리 만들지 않는다.
+- 실제 확장 지점이 없는 곳에 구현체 하나짜리 interface·factory 를 미리 만들지 않는다.
 
 ### 관측성
 
@@ -95,13 +95,10 @@
 
 - **언어**: Go
 - **표준 라이브러리 우선**, 의존성은 가볍게. controller-runtime / client-go 정도가 기본.
-- **Go 스타일**: Effective Go / Zen of Go 엄격 준수 — 표준 라이브러리 우선, 명확함 우선.
 - **CRD 그룹**: `onp.zzzinho.github.io/v1alpha1`
-- **다이어그램**: 마크다운에서는 mermaid 사용 (ASCII 아트 금지).
 
 ## 더 깊이 알고 싶으면
 
 - `docs/DESIGN.md` — 전체 설계 문서 (Google 스타일, 트레이드오프 중심).
 - `ROADMAP.md` — Phase 1~3 작업 마일스톤.
-- 디자인 doc 권위 출처: https://www.industrialempathy.com/posts/design-docs-at-google/
 - 선행 작업 참고: [Karpenter](https://karpenter.sh/)
